@@ -1,0 +1,332 @@
+package usecase
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"crochetee/backend/internal/modules/user/domain"
+)
+
+type stubUserRepo struct {
+	users         map[string]domain.User
+	tokens        map[string]domain.UserToken
+	refreshTokens map[string]domain.RefreshToken
+	revokedJTIs   map[uuid.UUID]bool
+}
+
+func newStubUserRepo() *stubUserRepo {
+	return &stubUserRepo{
+		users:         make(map[string]domain.User),
+		tokens:        make(map[string]domain.UserToken),
+		refreshTokens: make(map[string]domain.RefreshToken),
+		revokedJTIs:   make(map[uuid.UUID]bool),
+	}
+}
+
+func (s *stubUserRepo) GetByUsername(_ context.Context, username string) (*domain.User, error) {
+	u, ok := s.users[username]
+	if !ok {
+		return nil, domain.ErrNotFound
+	}
+	return &u, nil
+}
+
+func (s *stubUserRepo) GetByEmail(_ context.Context, email string) (*domain.User, error) {
+	for _, u := range s.users {
+		if strings.EqualFold(u.Email, email) {
+			copyU := u
+			return &copyU, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (s *stubUserRepo) GetByID(_ context.Context, id uuid.UUID) (*domain.User, error) {
+	for _, u := range s.users {
+		if u.ID == id {
+			copyU := u
+			return &copyU, nil
+		}
+	}
+	return nil, domain.ErrNotFound
+}
+
+func (s *stubUserRepo) Create(_ context.Context, user *domain.User) error {
+	if _, exists := s.users[user.Username]; exists {
+		return domain.ErrConflict
+	}
+	for _, u := range s.users {
+		if user.Email != "" && strings.EqualFold(u.Email, user.Email) {
+			return domain.ErrConflict
+		}
+	}
+	s.users[user.Username] = *user
+	return nil
+}
+
+func (s *stubUserRepo) MarkEmailVerified(_ context.Context, userID uuid.UUID, verifiedAt time.Time) error {
+	for k, u := range s.users {
+		if u.ID == userID {
+			u.EmailVerified = true
+			u.EmailVerifiedAt = &verifiedAt
+			s.users[k] = u
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
+func (s *stubUserRepo) UpdatePassword(_ context.Context, userID uuid.UUID, passwordHash string) error {
+	for k, u := range s.users {
+		if u.ID == userID {
+			u.PasswordHash = passwordHash
+			s.users[k] = u
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
+func (s *stubUserRepo) CreateToken(_ context.Context, token *domain.UserToken) error {
+	s.tokens[token.TokenHash] = *token
+	return nil
+}
+
+func (s *stubUserRepo) FindValidToken(_ context.Context, tokenHash string, purpose domain.TokenPurpose, now time.Time) (*domain.UserToken, error) {
+	tok, ok := s.tokens[tokenHash]
+	if !ok || tok.Purpose != purpose || tok.UsedAt != nil || !tok.ExpiresAt.After(now) {
+		return nil, domain.ErrInvalidToken
+	}
+	return &tok, nil
+}
+
+func (s *stubUserRepo) MarkTokenUsed(_ context.Context, tokenID uuid.UUID, usedAt time.Time) error {
+	for k, tok := range s.tokens {
+		if tok.ID == tokenID {
+			tok.UsedAt = &usedAt
+			s.tokens[k] = tok
+			return nil
+		}
+	}
+	return nil
+}
+
+func (s *stubUserRepo) CreateRefreshToken(_ context.Context, token *domain.RefreshToken) error {
+	s.refreshTokens[token.TokenHash] = *token
+	return nil
+}
+
+func (s *stubUserRepo) FindRefreshTokenByHash(_ context.Context, tokenHash string) (*domain.RefreshToken, error) {
+	tok, ok := s.refreshTokens[tokenHash]
+	if !ok {
+		return nil, domain.ErrInvalidToken
+	}
+	return &tok, nil
+}
+
+func (s *stubUserRepo) RevokeRefreshToken(_ context.Context, tokenID uuid.UUID, revokedAt time.Time) error {
+	for k, tok := range s.refreshTokens {
+		if tok.ID == tokenID {
+			tok.RevokedAt = &revokedAt
+			s.refreshTokens[k] = tok
+		}
+	}
+	return nil
+}
+
+func (s *stubUserRepo) RevokeAllUserRefreshTokens(_ context.Context, userID uuid.UUID, revokedAt time.Time) error {
+	for k, tok := range s.refreshTokens {
+		if tok.UserID == userID && tok.RevokedAt == nil {
+			tok.RevokedAt = &revokedAt
+			s.refreshTokens[k] = tok
+		}
+	}
+	return nil
+}
+
+func (s *stubUserRepo) RevokeJTI(_ context.Context, jti uuid.UUID, _ uuid.UUID, _ time.Time) error {
+	s.revokedJTIs[jti] = true
+	return nil
+}
+
+func (s *stubUserRepo) IsJTIRevoked(_ context.Context, jti uuid.UUID) (bool, error) {
+	return s.revokedJTIs[jti], nil
+}
+
+type stubEmailSender struct {
+	lastVerifyToken string
+	lastResetToken  string
+}
+
+func (s *stubEmailSender) SendVerificationEmail(_ context.Context, _, _, token string) error {
+	s.lastVerifyToken = token
+	return nil
+}
+
+func (s *stubEmailSender) SendPasswordResetEmail(_ context.Context, _, _, token string) error {
+	s.lastResetToken = token
+	return nil
+}
+
+type stubHasher struct{}
+
+func (stubHasher) Hash(_ context.Context, password string) (string, error) {
+	return "hashed:" + password, nil
+}
+
+func (stubHasher) Compare(_ context.Context, password, encodedHash string) (bool, error) {
+	if encodedHash == "corrupt" {
+		return false, errors.New("corrupt hash")
+	}
+	return password == encodedHash || "hashed:"+password == encodedHash, nil
+}
+
+func TestAuthUsecase(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	repo := newStubUserRepo()
+	repo.users["frodo"] = domain.User{ID: uuid.New(), Username: "frodo", Email: "frodo@shire.me", PasswordHash: "secret"}
+	repo.users["saruman"] = domain.User{ID: uuid.New(), Username: "saruman", PasswordHash: "corrupt"}
+
+	uc := NewAuthUsecase(repo, stubHasher{}, logger)
+
+	user, err := uc.Authenticate(context.Background(), "frodo", "secret")
+	if err != nil || user.Username != "frodo" {
+		t.Fatalf("expected valid login, got user=%v err=%v", user, err)
+	}
+
+	// Authenticate by email
+	userByEmail, err := uc.Authenticate(context.Background(), "frodo@shire.me", "secret")
+	if err != nil || userByEmail.Username != "frodo" {
+		t.Fatalf("expected valid email login, got user=%v err=%v", userByEmail, err)
+	}
+
+	if _, err := uc.Authenticate(context.Background(), "frodo", "wrong"); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Errorf("wrong password err = %v, want ErrUnauthorized", err)
+	}
+
+	if _, err := uc.Authenticate(context.Background(), "gandalf", "secret"); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Errorf("missing user err = %v, want ErrUnauthorized", err)
+	}
+
+	if _, err := uc.Authenticate(context.Background(), "", ""); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Errorf("empty credentials err = %v, want ErrUnauthorized", err)
+	}
+
+	if _, err := uc.Authenticate(context.Background(), "saruman", "anything"); err == nil {
+		t.Error("expected error for corrupt password hash")
+	}
+}
+
+func TestAccountLifecycle(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubUserRepo()
+	mailer := &stubEmailSender{}
+	uc := NewAccountUsecase(repo, repo, mailer, stubHasher{}, nil)
+
+	// 1. Register creates unverified account and sends token
+	user, err := uc.Register(ctx, "mochi", "mochi@yarn.shop", "supersecret")
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+	if user.EmailVerified {
+		t.Fatal("expected new user to start unverified")
+	}
+	if mailer.lastVerifyToken == "" {
+		t.Fatal("expected verification token to be sent")
+	}
+
+	// 2. Verify email
+	if err := uc.VerifyEmail(ctx, mailer.lastVerifyToken); err != nil {
+		t.Fatalf("verify email failed: %v", err)
+	}
+	verifiedUser, err := uc.Authenticate(ctx, "mochi@yarn.shop", "supersecret")
+	if err != nil || !verifiedUser.EmailVerified {
+		t.Fatalf("expected verified user after VerifyEmail, got verified=%v err=%v", verifiedUser.EmailVerified, err)
+	}
+
+	// Token cannot be reused
+	if err := uc.VerifyEmail(ctx, mailer.lastVerifyToken); !errors.Is(err, domain.ErrInvalidToken) {
+		t.Fatalf("expected ErrInvalidToken on token reuse, got %v", err)
+	}
+
+	// 3. Forgot password & reset password
+	if err := uc.ForgotPassword(ctx, "mochi@yarn.shop"); err != nil {
+		t.Fatalf("forgot password failed: %v", err)
+	}
+	if mailer.lastResetToken == "" {
+		t.Fatal("expected reset token to be sent")
+	}
+	if err := uc.ResetPassword(ctx, mailer.lastResetToken, "newpassword123"); err != nil {
+		t.Fatalf("reset password failed: %v", err)
+	}
+
+	// Old password fails, new password succeeds
+	if _, err := uc.Authenticate(ctx, "mochi", "supersecret"); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected old password to fail, got %v", err)
+	}
+	if _, err := uc.Authenticate(ctx, "mochi", "newpassword123"); err != nil {
+		t.Fatalf("expected new password to succeed, got %v", err)
+	}
+}
+
+func TestRefreshTokenRotationAndJTIRevocation(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubUserRepo()
+	mailer := &stubEmailSender{}
+	uc := NewAccountUsecase(repo, repo, mailer, stubHasher{}, nil, repo)
+
+	user, err := uc.Register(ctx, "teddy", "teddy@yarn.shop", "password123")
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+
+	pair1, err := uc.IssueTokenPair(ctx, user)
+	if err != nil {
+		t.Fatalf("IssueTokenPair failed: %v", err)
+	}
+	if pair1.AccessToken == "" || pair1.RefreshToken == "" || pair1.JTI == "" {
+		t.Fatal("expected non-empty accessToken, refreshToken, and jti")
+	}
+
+	// Validate access token succeeds before logout
+	claims, err := uc.ValidateAccessToken(ctx, pair1.AccessToken)
+	if err != nil || claims.JTI != pair1.JTI {
+		t.Fatalf("ValidateAccessToken failed: claims=%+v err=%v", claims, err)
+	}
+
+	// Rotate refresh token
+	pair2, err := uc.RefreshSession(ctx, pair1.RefreshToken)
+	if err != nil {
+		t.Fatalf("RefreshSession failed: %v", err)
+	}
+	if pair2.RefreshToken == pair1.RefreshToken || pair2.JTI == pair1.JTI {
+		t.Fatal("expected rotated refreshToken and new jti")
+	}
+
+	// Reusing old refresh token triggers reuse detection and revokes pair2 too
+	if _, err := uc.RefreshSession(ctx, pair1.RefreshToken); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized on refresh reuse, got %v", err)
+	}
+	if _, err := uc.RefreshSession(ctx, pair2.RefreshToken); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected pair2 to be revoked after reuse detection, got %v", err)
+	}
+
+	// Logout revokes access token jti immediately
+	pair3, err := uc.IssueTokenPair(ctx, user)
+	if err != nil {
+		t.Fatalf("IssueTokenPair failed: %v", err)
+	}
+	if err := uc.Logout(ctx, user.ID, pair3.JTI, time.Now().Add(time.Minute).Unix(), pair3.RefreshToken); err != nil {
+		t.Fatalf("Logout failed: %v", err)
+	}
+	if _, err := uc.ValidateAccessToken(ctx, pair3.AccessToken); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected ErrUnauthorized after jti revocation, got %v", err)
+	}
+}
