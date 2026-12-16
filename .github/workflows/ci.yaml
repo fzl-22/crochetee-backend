@@ -59,7 +59,7 @@ jobs:
           IMAGE_TAG: sha-${{ github.sha }}
           APP_DIR: apps/app-crochetee
         run: |
-          git clone "https://x-access-token:${{ secrets.HOMELAB_GITOPS_TOKEN }}@github.com/<GITHUB_USER>/homelab.git" /tmp/homelab
+          git clone "https://x-access-token:${{ secrets.HOMELAB_GITOPS_TOKEN }}@github.com/${{ github.repository_owner }}/homelab.git" /tmp/homelab
           cd "/tmp/homelab/${APP_DIR}"
           # Lowercase GHCR repository name & update only this image's tag cleanly
           export LOWER_IMG=$(echo "${IMAGE_NAME}" | tr '[:upper:]' '[:lower:]')
