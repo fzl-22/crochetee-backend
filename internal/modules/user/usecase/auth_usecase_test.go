@@ -452,3 +452,41 @@ func TestEULAVersioningAndCompareDiff(t *testing.T) {
 		t.Fatal("expected added diff lines between 1.0.0 and 1.1.0")
 	}
 }
+
+func TestChangePassword(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubUserRepo()
+	uc := NewAccountUsecase(repo, repo, &stubEmailSender{}, stubHasher{}, nil, repo)
+
+	user, err := uc.Register(ctx, RegisterInput{
+		Username:     "stitcher",
+		Email:        "stitcher@yarn.shop",
+		Password:     "initialPass1",
+		EULAAccepted: true,
+		EULAVersion:  domain.CurrentEULAVersion,
+	})
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+
+	if err := uc.ChangePassword(ctx, user.ID, "wrongPass", "updatedPass2"); err == nil {
+		t.Fatal("expected error for incorrect current password")
+	}
+	if err := uc.ChangePassword(ctx, user.ID, "initialPass1", "short"); err == nil {
+		t.Fatal("expected error for short new password")
+	}
+	if err := uc.ChangePassword(ctx, user.ID, "initialPass1", "initialPass1"); err == nil {
+		t.Fatal("expected error when new password matches current password")
+	}
+
+	if err := uc.ChangePassword(ctx, user.ID, "initialPass1", "updatedPass2"); err != nil {
+		t.Fatalf("ChangePassword failed: %v", err)
+	}
+
+	if _, err := uc.Authenticate(ctx, "stitcher", "initialPass1"); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected old password to fail after change, got %v", err)
+	}
+	if _, err := uc.Authenticate(ctx, "stitcher", "updatedPass2"); err != nil {
+		t.Fatalf("expected new password to succeed after change, got %v", err)
+	}
+}

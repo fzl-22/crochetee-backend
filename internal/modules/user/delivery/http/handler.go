@@ -56,6 +56,7 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 	// Authenticated endpoints: rate-limited per user ID inside authMiddleware
 	app.Post("/api/logout", h.authMiddleware, h.Logout)
 	app.Get("/api/me", h.authMiddleware, h.Me)
+	app.Post("/api/change-password", h.authMiddleware, h.ChangePassword)
 	app.Post("/api/eula/accept", h.authMiddleware, h.AcceptEULA)
 }
 
@@ -91,6 +92,11 @@ type resetPasswordRequest struct {
 	NewPassword string `json:"newPassword"`
 }
 
+type changePasswordRequest struct {
+	CurrentPassword string `json:"currentPassword"`
+	NewPassword     string `json:"newPassword"`
+}
+
 type refreshRequest struct {
 	RefreshToken string `json:"refreshToken"`
 }
@@ -118,6 +124,7 @@ func buildUserPayload(u *domain.User, activeEULAVersion ...string) fiber.Map {
 		"eulaVersion":     u.EULAVersion,
 		"eulaAcceptedAt":  u.EULAAcceptedAt,
 		"needsEulaUpdate": u.EULAVersion != targetVer,
+		"createdAt":       u.CreatedAt,
 		"features":        buildFeatureFlags(u.EmailVerified),
 	}
 }
@@ -176,6 +183,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			"eulaVersion":     user.EULAVersion,
 			"eulaAcceptedAt":  user.EULAAcceptedAt,
 			"needsEulaUpdate": user.EULAVersion != pair.ActiveEULAVersion,
+			"createdAt":       user.CreatedAt,
 			"features":        buildFeatureFlags(user.EmailVerified),
 		})
 	}
@@ -209,6 +217,7 @@ func (h *Handler) Refresh(c fiber.Ctx) error {
 		"eulaVersion":     pair.User.EULAVersion,
 		"eulaAcceptedAt":  pair.User.EULAAcceptedAt,
 		"needsEulaUpdate": pair.User.EULAVersion != pair.ActiveEULAVersion,
+		"createdAt":       pair.User.CreatedAt,
 		"features":        buildFeatureFlags(pair.User.EmailVerified),
 	})
 }
@@ -397,6 +406,22 @@ func (h *Handler) ResetPassword(c fiber.Ctx) error {
 		return mapAccountError(c, err)
 	}
 	return middleware.HTTPSuccess(c, fiber.StatusOK, "password reset successfully", nil)
+}
+
+func (h *Handler) ChangePassword(c fiber.Ctx) error {
+	if h.accountUsecase == nil {
+		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("password change unavailable"))
+	}
+	userID, _ := middleware.CurrentUserID(c)
+
+	var req changePasswordRequest
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
+	}
+	if err := h.accountUsecase.ChangePassword(c.Context(), userID, req.CurrentPassword, req.NewPassword); err != nil {
+		return mapAccountError(c, err)
+	}
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "password updated successfully", nil)
 }
 
 func (h *Handler) Me(c fiber.Ctx) error {

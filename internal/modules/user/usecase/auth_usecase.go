@@ -43,6 +43,7 @@ type AccountUsecase interface {
 	ResendVerification(ctx context.Context, email string) error
 	ForgotPassword(ctx context.Context, email string) error
 	ResetPassword(ctx context.Context, rawToken, newPassword string) error
+	ChangePassword(ctx context.Context, userID uuid.UUID, currentPassword, newPassword string) error
 	GetProfile(ctx context.Context, userID uuid.UUID) (*domain.User, error)
 	IssueTokenPair(ctx context.Context, user *domain.User) (*domain.TokenPair, error)
 	RefreshSession(ctx context.Context, rawRefreshToken string) (*domain.TokenPair, error)
@@ -394,6 +395,40 @@ func (u *authUsecase) ResetPassword(ctx context.Context, rawToken, newPassword s
 		return err
 	}
 	return u.tokenRepo.MarkTokenUsed(ctx, tok.ID, now)
+}
+
+func (u *authUsecase) ChangePassword(ctx context.Context, userID uuid.UUID, currentPassword, newPassword string) error {
+	if userID == uuid.Nil {
+		return domain.ErrUnauthorized
+	}
+	if currentPassword == "" {
+		return &BadRequestError{Err: errors.New("current password is required")}
+	}
+	if len(newPassword) < 8 {
+		return &BadRequestError{Err: errors.New("new password must be at least 8 characters")}
+	}
+	if newPassword == currentPassword {
+		return &BadRequestError{Err: errors.New("new password must differ from current password")}
+	}
+
+	user, err := u.userRepo.GetByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+
+	ok, err := u.hasher.Compare(ctx, currentPassword, user.PasswordHash)
+	if err != nil {
+		return fmt.Errorf("verify current password: %w", err)
+	}
+	if !ok {
+		return &BadRequestError{Err: errors.New("current password is incorrect")}
+	}
+
+	hash, err := u.hasher.Hash(ctx, newPassword)
+	if err != nil {
+		return fmt.Errorf("hash password: %w", err)
+	}
+	return u.userRepo.UpdatePassword(ctx, userID, hash)
 }
 
 func (u *authUsecase) GetProfile(ctx context.Context, userID uuid.UUID) (*domain.User, error) {

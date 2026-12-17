@@ -449,12 +449,28 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected accessToken, refreshToken, and jti, got %+v", tokenEnv)
 	}
 
-	// 9. Bearer JWT works on /api/me
+	// 9. Bearer JWT works on /api/me and /api/change-password
 	meReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
 	meReq.Header.Set("Authorization", "Bearer "+accessTok)
 	resp, _ = app.Test(meReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /api/me with Bearer JWT, got %d", resp.StatusCode)
+	}
+
+	badPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"wrongpass","newPassword":"changedpass123"}`))
+	badPwdReq.Header.Set("Authorization", "Bearer "+accessTok)
+	badPwdReq.Header.Set("Content-Type", "application/json")
+	resp, _ = app.Test(badPwdReq)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for wrong currentPassword on /api/change-password, got %d", resp.StatusCode)
+	}
+
+	goodPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"newpassword999","newPassword":"changedpass123"}`))
+	goodPwdReq.Header.Set("Authorization", "Bearer "+accessTok)
+	goodPwdReq.Header.Set("Content-Type", "application/json")
+	resp, _ = app.Test(goodPwdReq)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/change-password, got %d", resp.StatusCode)
 	}
 
 	// 10. Refresh rotates tokens

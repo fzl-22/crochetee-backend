@@ -66,6 +66,9 @@ func (f *fakeAccountUC) VerifyEmail(context.Context, string) error         { ret
 func (f *fakeAccountUC) ResendVerification(context.Context, string) error  { return nil }
 func (f *fakeAccountUC) ForgotPassword(context.Context, string) error      { return nil }
 func (f *fakeAccountUC) ResetPassword(context.Context, string, string) error { return nil }
+func (f *fakeAccountUC) ChangePassword(context.Context, uuid.UUID, string, string) error {
+	return nil
+}
 func (f *fakeAccountUC) GetProfile(_ context.Context, id uuid.UUID) (*userdomain.User, error) {
 	return &userdomain.User{ID: id, Username: "frodo", EmailVerified: true}, nil
 }
