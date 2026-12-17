@@ -33,6 +33,12 @@ func clearConfigEnv(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "")
 	t.Setenv("CROCHETEE_LOG_FILE", "")
 	t.Setenv("AUTO_MIGRATE", "")
+	t.Setenv("FRONTEND_URL", "")
+	t.Setenv("SMTP_HOST", "")
+	t.Setenv("SMTP_PORT", "")
+	t.Setenv("SMTP_USER", "")
+	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("SMTP_FROM", "")
 }
 
 func TestLoadDefaultsEnvAndFlags(t *testing.T) {
@@ -108,6 +114,18 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if !cfg.AutoMigrate {
 		t.Errorf("AutoMigrate = false, want true")
 	}
+	if cfg.FrontendURL != DefaultFrontendURL {
+		t.Errorf("FrontendURL = %q, want %q", cfg.FrontendURL, DefaultFrontendURL)
+	}
+	if cfg.SMTPHost != "" {
+		t.Errorf("SMTPHost = %q, want empty by default", cfg.SMTPHost)
+	}
+	if cfg.SMTPPort != DefaultSMTPPort {
+		t.Errorf("SMTPPort = %d, want %d", cfg.SMTPPort, DefaultSMTPPort)
+	}
+	if cfg.SMTPFrom != DefaultSMTPFrom {
+		t.Errorf("SMTPFrom = %q, want %q", cfg.SMTPFrom, DefaultSMTPFrom)
+	}
 
 	// Environment variables override defaults, and CLI flags override environment variables.
 	t.Setenv("PORT", "9091")
@@ -130,6 +148,12 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.nr-data.net")
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "api-key=0123456789abcdef0123456789abcdef01234567,x-env=prod%20us")
 	t.Setenv("OTEL_LOG_FORWARDING_ENABLED", "false")
+	t.Setenv("FRONTEND_URL", "https://crochetee.ahmadfaisal.dev")
+	t.Setenv("SMTP_HOST", "smtp.gmail.com")
+	t.Setenv("SMTP_PORT", "465")
+	t.Setenv("SMTP_USER", "ahmad@gmail.com")
+	t.Setenv("SMTP_PASSWORD", "app-pass")
+	t.Setenv("SMTP_FROM", "Crochetee <noreply@ahmadfaisal.dev>")
 
 	cfgEnv, err := Load([]string{"-port", "7777"})
 	if err != nil {
@@ -165,6 +189,12 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	}
 	if cfgEnv.OTELLogForwardingEnabled {
 		t.Errorf("OTELLogForwardingEnabled = true, want false from env")
+	}
+	if cfgEnv.FrontendURL != "https://crochetee.ahmadfaisal.dev" {
+		t.Errorf("FrontendURL = %q, want https://crochetee.ahmadfaisal.dev", cfgEnv.FrontendURL)
+	}
+	if cfgEnv.SMTPHost != "smtp.gmail.com" || cfgEnv.SMTPPort != 465 || cfgEnv.SMTPUser != "ahmad@gmail.com" || cfgEnv.SMTPPassword != "app-pass" || cfgEnv.SMTPFrom != "Crochetee <noreply@ahmadfaisal.dev>" {
+		t.Errorf("unexpected SMTP env config: %+v", cfgEnv)
 	}
 }
 

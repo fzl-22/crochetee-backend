@@ -120,7 +120,18 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 	}
 
 	passwordHasher := security.NewBcryptHasher()
-	userMod := usermodule.NewModule(db, passwordHasher, logger)
+	userMod, err := usermodule.NewModuleWithEmailConfig(db, passwordHasher, logger, usermodule.EmailConfig{
+		FrontendURL:  cfg.FrontendURL,
+		SMTPHost:     cfg.SMTPHost,
+		SMTPPort:     cfg.SMTPPort,
+		SMTPUser:     cfg.SMTPUser,
+		SMTPPassword: cfg.SMTPPassword,
+		SMTPFrom:     cfg.SMTPFrom,
+	})
+	if err != nil {
+		logger.Error("failed to initialize user module", slog.Any("error", err))
+		return 1
+	}
 	systemMod := system.NewModule(
 		cfg.Env,
 		cancel,

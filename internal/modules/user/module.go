@@ -2,6 +2,7 @@ package user
 
 import (
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -31,11 +32,47 @@ func defaultRateLimiter() *middleware.RateLimiter {
 	})
 }
 
+// EmailConfig selects between SMTP email delivery (when SMTPHost is non-empty)
+// and log-based email output in local development.
+type EmailConfig struct {
+	FrontendURL  string
+	SMTPHost     string
+	SMTPPort     int
+	SMTPUser     string
+	SMTPPassword string
+	SMTPFrom     string
+}
+
 func NewModule(db *gorm.DB, hasher domain.PasswordHasher, logger *slog.Logger) *Module {
 	repo := repository.NewPostgresUserRepository(db)
 	emailSender := repository.NewLogEmailSender(logger)
 	uc := usecase.NewAccountUsecase(repo, repo, emailSender, hasher, logger, repo)
 	return NewModuleFromAccountUsecase(uc)
+}
+
+// NewModuleWithEmailConfig builds the user module with explicit frontend URL and SMTP settings.
+func NewModuleWithEmailConfig(db *gorm.DB, hasher domain.PasswordHasher, logger *slog.Logger, emailCfg EmailConfig) (*Module, error) {
+	var emailSender domain.EmailSender
+	if strings.TrimSpace(emailCfg.SMTPHost) != "" {
+		smtpSender, err := repository.NewSMTPEmailSender(repository.SMTPConfig{
+			Host:        emailCfg.SMTPHost,
+			Port:        emailCfg.SMTPPort,
+			User:        emailCfg.SMTPUser,
+			Password:    emailCfg.SMTPPassword,
+			From:        emailCfg.SMTPFrom,
+			FrontendURL: emailCfg.FrontendURL,
+		}, logger)
+		if err != nil {
+			return nil, err
+		}
+		emailSender = smtpSender
+	} else {
+		emailSender = repository.NewLogEmailSenderWithURL(logger, emailCfg.FrontendURL)
+	}
+
+	repo := repository.NewPostgresUserRepository(db)
+	uc := usecase.NewAccountUsecase(repo, repo, emailSender, hasher, logger, repo)
+	return NewModuleFromAccountUsecase(uc), nil
 }
 
 func NewModuleFromAccountUsecase(uc usecase.AccountUsecase, rateLimiters ...*middleware.RateLimiter) *Module {

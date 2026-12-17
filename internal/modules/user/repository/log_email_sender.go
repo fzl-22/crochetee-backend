@@ -16,7 +16,12 @@ type LogEmailSender struct {
 }
 
 func NewLogEmailSender(logger *slog.Logger) *LogEmailSender {
-	baseURL := strings.TrimRight(os.Getenv("FRONTEND_URL"), "/")
+	return NewLogEmailSenderWithURL(logger, os.Getenv("FRONTEND_URL"))
+}
+
+// NewLogEmailSenderWithURL builds a LogEmailSender using the provided frontend base URL.
+func NewLogEmailSenderWithURL(logger *slog.Logger, frontendURL string) *LogEmailSender {
+	baseURL := strings.TrimRight(strings.TrimSpace(frontendURL), "/")
 	if baseURL == "" {
 		baseURL = "http://localhost:5173"
 	}

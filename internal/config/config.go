@@ -34,6 +34,9 @@ const (
 	DefaultShutdownDrainDelay = 2 * time.Second
 	DefaultOTELServiceName    = "crochetee"
 	DefaultOTELLogForwarding  = true
+	DefaultFrontendURL        = "http://localhost:5173"
+	DefaultSMTPPort           = 587
+	DefaultSMTPFrom           = "Crochetee <noreply@ahmadfaisal.dev>"
 	TemporalityDelta          = "delta"
 	TemporalityCumulative     = "cumulative"
 
@@ -80,6 +83,12 @@ type Config struct {
 	Hostname                 string        `mapstructure:"-"`
 	LogFile                  string        `mapstructure:"CROCHETEE_LOG_FILE"`
 	AutoMigrate              bool          `mapstructure:"AUTO_MIGRATE"`
+	FrontendURL              string        `mapstructure:"FRONTEND_URL"`
+	SMTPHost                 string        `mapstructure:"SMTP_HOST"`
+	SMTPPort                 int           `mapstructure:"SMTP_PORT"`
+	SMTPUser                 string        `mapstructure:"SMTP_USER"`
+	SMTPPassword             string        `mapstructure:"SMTP_PASSWORD"`
+	SMTPFrom                 string        `mapstructure:"SMTP_FROM"`
 }
 
 func Load(args []string) (Config, error) {
@@ -106,6 +115,12 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("LOG_LEVEL", "")
 	v.SetDefault("CROCHETEE_LOG_FILE", "")
 	v.SetDefault("AUTO_MIGRATE", true)
+	v.SetDefault("FRONTEND_URL", DefaultFrontendURL)
+	v.SetDefault("SMTP_HOST", "")
+	v.SetDefault("SMTP_PORT", DefaultSMTPPort)
+	v.SetDefault("SMTP_USER", "")
+	v.SetDefault("SMTP_PASSWORD", "")
+	v.SetDefault("SMTP_FROM", DefaultSMTPFrom)
 
 	// Load optional .env file if present (environment variables and flags take precedence).
 	configFile := strings.TrimSpace(os.Getenv("CONFIG_FILE"))
@@ -144,6 +159,12 @@ func Load(args []string) (Config, error) {
 		"LOG_LEVEL",
 		"CROCHETEE_LOG_FILE",
 		"AUTO_MIGRATE",
+		"FRONTEND_URL",
+		"SMTP_HOST",
+		"SMTP_PORT",
+		"SMTP_USER",
+		"SMTP_PASSWORD",
+		"SMTP_FROM",
 	}
 	for _, key := range envKeys {
 		if err := v.BindEnv(key); err != nil {
