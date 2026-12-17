@@ -1,12 +1,8 @@
 package middleware
 
 import (
-	"net/http"
-
 	"github.com/gofiber/fiber/v3"
 	"github.com/google/uuid"
-
-	"crochetee/backend/internal/platform/observability"
 )
 
 type localKey string
@@ -71,22 +67,4 @@ func CurrentUserID(c fiber.Ctx) (uuid.UUID, bool) {
 func CurrentUsername(c fiber.Ctx) string {
 	user, _ := c.Locals(UsernameLocalKey).(string)
 	return user
-}
-
-func HTTPError(c fiber.Ctx, status int, err error) error {
-	if logCtx := GetLogContext(c); logCtx != nil {
-		logCtx.Error = err
-	}
-
-	if status >= fiber.StatusInternalServerError && err != nil {
-		observability.RecordError(c.Context(), err)
-	}
-
-	msg := err.Error()
-	switch status {
-	case fiber.StatusUnauthorized, fiber.StatusForbidden, fiber.StatusInternalServerError:
-		msg = http.StatusText(status)
-	}
-
-	return c.Status(status).Type("txt", "utf-8").SendString(msg + "\n")
 }

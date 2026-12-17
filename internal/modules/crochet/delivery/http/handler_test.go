@@ -81,22 +81,32 @@ func TestCrochetHTTPHandlers(t *testing.T) {
 		body, _ := io.ReadAll(resp.Body)
 		t.Fatalf("expected 201, got %d: %s", resp.StatusCode, string(body))
 	}
-	var created domain.CrochetProject
-	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+	var createdEnvelope struct {
+		Status bool                  `json:"status"`
+		Data   domain.CrochetProject `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&createdEnvelope); err != nil {
 		t.Fatalf("decode created failed: %v", err)
 	}
+	if !createdEnvelope.Status {
+		t.Fatal("expected status=true on create")
+	}
+	created := createdEnvelope.Data
 
 	// 2. GET /api/projects
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/api/projects", nil))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on list, got %v (err=%v)", resp.StatusCode, err)
 	}
-	var listed []domain.CrochetProject
-	if err := json.NewDecoder(resp.Body).Decode(&listed); err != nil {
+	var listEnvelope struct {
+		Status bool                    `json:"status"`
+		Data   []domain.CrochetProject `json:"data"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&listEnvelope); err != nil {
 		t.Fatalf("decode list failed: %v", err)
 	}
-	if len(listed) != 1 || listed[0].ID != created.ID {
-		t.Fatalf("expected 1 project matching %s, got %+v", created.ID, listed)
+	if !listEnvelope.Status || len(listEnvelope.Data) != 1 || listEnvelope.Data[0].ID != created.ID {
+		t.Fatalf("expected 1 project matching %s, got %+v", created.ID, listEnvelope)
 	}
 
 	// 3. PUT /api/projects/:id
@@ -113,22 +123,33 @@ func TestCrochetHTTPHandlers(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on get, got %v (err=%v)", resp.StatusCode, err)
 	}
-	var fetched domain.CrochetProject
-	_ = json.NewDecoder(resp.Body).Decode(&fetched)
-	if fetched.Name != "Cocoa Teddy v2" {
-		t.Fatalf("expected updated name, got %q", fetched.Name)
+	var fetchEnvelope struct {
+		Status bool                  `json:"status"`
+		Data   domain.CrochetProject `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&fetchEnvelope)
+	if !fetchEnvelope.Status || fetchEnvelope.Data.Name != "Cocoa Teddy v2" {
+		t.Fatalf("expected updated name, got %+v", fetchEnvelope)
 	}
 
 	// 5. DELETE /api/projects/:id
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/projects/"+created.ID, nil)
 	resp, err = app.Test(delReq)
-	if err != nil || resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("expected 204 on delete, got %v (err=%v)", resp.StatusCode, err)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on delete, got %v (err=%v)", resp.StatusCode, err)
 	}
 
-	// 6. GET deleted project -> 404
+	// 6. GET deleted project -> 404 with error_code=NOT_FOUND
 	resp, err = app.Test(httptest.NewRequest(http.MethodGet, "/api/projects/"+created.ID, nil))
 	if err != nil || resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("expected 404 after delete, got %v (err=%v)", resp.StatusCode, err)
+	}
+	var notFoundEnv struct {
+		Status    bool   `json:"status"`
+		ErrorCode string `json:"error_code"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&notFoundEnv)
+	if notFoundEnv.Status || notFoundEnv.ErrorCode != "NOT_FOUND" {
+		t.Fatalf("expected status=false error_code=NOT_FOUND, got %+v", notFoundEnv)
 	}
 }

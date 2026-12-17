@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -151,8 +152,15 @@ func TestOTelRequestLoggerAndHTTPError(t *testing.T) {
 		t.Fatalf("app.Test /secret failed: %v", err)
 	}
 	body500, _ := io.ReadAll(resp500.Body)
-	if strings.TrimSpace(string(body500)) != "Internal Server Error" {
-		t.Errorf("500 body = %q, want %q", string(body500), "Internal Server Error")
+	var err500 APIResponse
+	if err := json.Unmarshal(body500, &err500); err != nil {
+		t.Fatalf("expected JSON error envelope on 500, got %q: %v", string(body500), err)
+	}
+	if err500.Status || err500.ErrorCode != ErrCodeInternalServerError || err500.Message != "Internal Server Error" {
+		t.Errorf("unexpected 500 envelope: %+v", err500)
+	}
+	if strings.Contains(string(body500), "db password leaked") {
+		t.Errorf("raw secret leaked into 500 response body: %s", string(body500))
 	}
 	if !strings.Contains(logBuf.String(), "db password leaked") {
 		t.Errorf("expected raw error in log context, got %s", logBuf.String())
@@ -163,13 +171,17 @@ func TestOTelRequestLoggerAndHTTPError(t *testing.T) {
 		t.Errorf("expected 500 span status Error with exception event, got status=%+v events=%+v", errSpan.Status(), errSpan.Events())
 	}
 
-	// 6. Verify 400 preserves original error message.
+	// 6. Verify 400 preserves original error message in structured envelope.
 	resp400, err := app.Test(httptest.NewRequest(http.MethodGet, "/bad", nil))
 	if err != nil {
 		t.Fatalf("app.Test /bad failed: %v", err)
 	}
 	body400, _ := io.ReadAll(resp400.Body)
-	if strings.TrimSpace(string(body400)) != "missing url parameter" {
-		t.Errorf("400 body = %q, want %q", string(body400), "missing url parameter")
+	var err400 APIResponse
+	if err := json.Unmarshal(body400, &err400); err != nil {
+		t.Fatalf("expected JSON error envelope on 400, got %q: %v", string(body400), err)
+	}
+	if err400.Status || err400.ErrorCode != ErrCodeBadRequest || err400.Message != "missing url parameter" {
+		t.Errorf("unexpected 400 envelope: %+v", err400)
 	}
 }

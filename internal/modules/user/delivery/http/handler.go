@@ -109,10 +109,8 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	c.SetContext(ctx)
 
 	var req loginRequest
-	if len(c.Body()) > 0 {
-		if err := c.Bind().Body(&req); err != nil {
-			return middleware.HTTPError(c, fiber.StatusBadRequest, err)
-		}
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
 	}
 	username := strings.TrimSpace(req.Identifier)
 	if username == "" {
@@ -126,7 +124,13 @@ func (h *Handler) Login(c fiber.Ctx) error {
 	user, err := h.authUsecase.Authenticate(c.Context(), username, password)
 	if err != nil {
 		if errors.Is(err, domain.ErrUnauthorized) {
-			return middleware.HTTPError(c, fiber.StatusUnauthorized, domain.ErrUnauthorized)
+			return middleware.HTTPErrorWithCode(
+				c,
+				fiber.StatusUnauthorized,
+				middleware.ErrCodeInvalidCredentials,
+				errors.New("invalid username/email or password"),
+				nil,
+			)
 		}
 		return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 	}
@@ -139,7 +143,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		if err != nil {
 			return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 		}
-		return c.Status(fiber.StatusOK).JSON(fiber.Map{
+		return middleware.HTTPSuccess(c, fiber.StatusOK, "login successful", fiber.Map{
 			"accessToken":   pair.AccessToken,
 			"refreshToken":  pair.RefreshToken,
 			"tokenType":     "Bearer",
@@ -154,7 +158,7 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		})
 	}
 
-	return c.Status(fiber.StatusOK).JSON(buildUserPayload(user))
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "login successful", buildUserPayload(user))
 }
 
 func (h *Handler) Refresh(c fiber.Ctx) error {
@@ -162,14 +166,14 @@ func (h *Handler) Refresh(c fiber.Ctx) error {
 		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("refresh unavailable"))
 	}
 	var req refreshRequest
-	if err := c.Bind().Body(&req); err != nil {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
 	}
 	pair, err := h.accountUsecase.RefreshSession(c.Context(), req.RefreshToken)
 	if err != nil {
 		return mapAccountError(c, err)
 	}
-	return c.Status(fiber.StatusOK).JSON(fiber.Map{
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "session refreshed", fiber.Map{
 		"accessToken":   pair.AccessToken,
 		"refreshToken":  pair.RefreshToken,
 		"tokenType":     "Bearer",
@@ -186,7 +190,7 @@ func (h *Handler) Refresh(c fiber.Ctx) error {
 
 func (h *Handler) Logout(c fiber.Ctx) error {
 	if h.accountUsecase == nil {
-		return c.SendStatus(fiber.StatusNoContent)
+		return middleware.HTTPSuccess(c, fiber.StatusOK, "logged out", nil)
 	}
 	userID, _ := middleware.CurrentUserID(c)
 	jti, exp := middleware.CurrentTokenMeta(c)
@@ -198,7 +202,7 @@ func (h *Handler) Logout(c fiber.Ctx) error {
 	if err := h.accountUsecase.Logout(c.Context(), userID, jti, exp, req.RefreshToken); err != nil {
 		return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 	}
-	return c.SendStatus(fiber.StatusNoContent)
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "logged out successfully", nil)
 }
 
 func (h *Handler) Register(c fiber.Ctx) error {
@@ -207,8 +211,8 @@ func (h *Handler) Register(c fiber.Ctx) error {
 	}
 
 	var req registerRequest
-	if err := c.Bind().Body(&req); err != nil {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
 	}
 
 	user, err := h.accountUsecase.Register(c.Context(), req.Username, req.Email, req.Password)
@@ -216,10 +220,12 @@ func (h *Handler) Register(c fiber.Ctx) error {
 		return mapAccountError(c, err)
 	}
 
-	return c.Status(fiber.StatusCreated).JSON(fiber.Map{
-		"message": "registration successful; please check your email to verify your account",
-		"user":    buildUserPayload(user),
-	})
+	return middleware.HTTPSuccess(
+		c,
+		fiber.StatusCreated,
+		"registration successful; please check your email to verify your account",
+		fiber.Map{"user": buildUserPayload(user)},
+	)
 }
 
 func (h *Handler) VerifyEmail(c fiber.Ctx) error {
@@ -230,8 +236,8 @@ func (h *Handler) VerifyEmail(c fiber.Ctx) error {
 	token := strings.TrimSpace(c.Query("token"))
 	if token == "" && len(c.Body()) > 0 {
 		var req verifyEmailRequest
-		if err := c.Bind().Body(&req); err != nil {
-			return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+		if ok, err := middleware.BindJSON(c, &req); !ok {
+			return err
 		}
 		token = req.Token
 	}
@@ -239,8 +245,7 @@ func (h *Handler) VerifyEmail(c fiber.Ctx) error {
 	if err := h.accountUsecase.VerifyEmail(c.Context(), token); err != nil {
 		return mapAccountError(c, err)
 	}
-	return c.JSON(fiber.Map{
-		"message":       "email verified successfully",
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "email verified successfully", fiber.Map{
 		"emailVerified": true,
 	})
 }
@@ -251,15 +256,18 @@ func (h *Handler) ResendVerification(c fiber.Ctx) error {
 	}
 
 	var req emailRequest
-	if err := c.Bind().Body(&req); err != nil {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
 	}
 	if err := h.accountUsecase.ResendVerification(c.Context(), req.Email); err != nil {
 		return mapAccountError(c, err)
 	}
-	return c.JSON(fiber.Map{
-		"message": "if the account exists and is unverified, a verification email has been sent",
-	})
+	return middleware.HTTPSuccess(
+		c,
+		fiber.StatusOK,
+		"if the account exists and is unverified, a verification email has been sent",
+		nil,
+	)
 }
 
 func (h *Handler) ForgotPassword(c fiber.Ctx) error {
@@ -268,15 +276,18 @@ func (h *Handler) ForgotPassword(c fiber.Ctx) error {
 	}
 
 	var req emailRequest
-	if err := c.Bind().Body(&req); err != nil {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
 	}
 	if err := h.accountUsecase.ForgotPassword(c.Context(), req.Email); err != nil {
 		return mapAccountError(c, err)
 	}
-	return c.JSON(fiber.Map{
-		"message": "if the email exists, a password reset link has been sent",
-	})
+	return middleware.HTTPSuccess(
+		c,
+		fiber.StatusOK,
+		"if the email exists, a password reset link has been sent",
+		nil,
+	)
 }
 
 func (h *Handler) ResetPassword(c fiber.Ctx) error {
@@ -285,15 +296,13 @@ func (h *Handler) ResetPassword(c fiber.Ctx) error {
 	}
 
 	var req resetPasswordRequest
-	if err := c.Bind().Body(&req); err != nil {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
 	}
 	if err := h.accountUsecase.ResetPassword(c.Context(), req.Token, req.NewPassword); err != nil {
 		return mapAccountError(c, err)
 	}
-	return c.JSON(fiber.Map{
-		"message": "password reset successfully",
-	})
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "password reset successfully", nil)
 }
 
 func (h *Handler) Me(c fiber.Ctx) error {
@@ -303,11 +312,11 @@ func (h *Handler) Me(c fiber.Ctx) error {
 
 	if h.accountUsecase != nil {
 		if user, err := h.accountUsecase.GetProfile(c.Context(), userID); err == nil {
-			return c.JSON(buildUserPayload(user))
+			return middleware.HTTPSuccess(c, fiber.StatusOK, "profile fetched", buildUserPayload(user))
 		}
 	}
 
-	return c.JSON(fiber.Map{
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "profile fetched", fiber.Map{
 		"id":            userID,
 		"username":      username,
 		"emailVerified": verified,
@@ -318,17 +327,17 @@ func (h *Handler) Me(c fiber.Ctx) error {
 
 func mapAccountError(c fiber.Ctx, err error) error {
 	if errors.Is(err, domain.ErrConflict) {
-		return middleware.HTTPError(c, fiber.StatusConflict, err)
+		return middleware.HTTPErrorWithCode(c, fiber.StatusConflict, middleware.ErrCodeConflict, err, nil)
 	}
 	if errors.Is(err, domain.ErrInvalidToken) {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+		return middleware.HTTPErrorWithCode(c, fiber.StatusBadRequest, middleware.ErrCodeInvalidToken, err, nil)
 	}
 	if errors.Is(err, domain.ErrUnauthorized) {
-		return middleware.HTTPError(c, fiber.StatusUnauthorized, err)
+		return middleware.HTTPErrorWithCode(c, fiber.StatusUnauthorized, middleware.ErrCodeUnauthorized, err, nil)
 	}
 	var badReqErr *usecase.BadRequestError
 	if errors.As(err, &badReqErr) {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, badReqErr.Err)
+		return middleware.HTTPErrorWithCode(c, fiber.StatusBadRequest, middleware.ErrCodeValidation, badReqErr.Err, nil)
 	}
 	return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 }

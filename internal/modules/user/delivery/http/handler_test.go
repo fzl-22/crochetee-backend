@@ -248,10 +248,14 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("POST /api/login status=%v err=%v", resp.StatusCode, err)
 	}
-	var loginBody map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&loginBody)
-	if loginBody["limitedAccess"] != true {
-		t.Fatalf("expected limitedAccess=true for unverified user, got %v", loginBody)
+	var loginEnv struct {
+		Status bool           `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&loginEnv)
+	loginBody := loginEnv.Data
+	if !loginEnv.Status || loginBody["limitedAccess"] != true {
+		t.Fatalf("expected status=true and limitedAccess=true for unverified user, got %+v", loginEnv)
 	}
 	unverifiedAccess, _ := loginBody["accessToken"].(string)
 	unverifiedRefresh, _ := loginBody["refreshToken"].(string)
@@ -260,12 +264,21 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	}
 	authHeader := "Bearer " + unverifiedAccess
 
-	// Basic Auth header must be rejected with 401
+	// Basic Auth header must be rejected with structured 401 UNAUTHORIZED
 	basicReq := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
 	basicReq.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("bunny@yarn.shop:password123")))
 	resp, _ = app.Test(basicReq)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when Basic Auth is used, got %d", resp.StatusCode)
+	}
+	var unauthEnv struct {
+		Status    bool   `json:"status"`
+		ErrorCode string `json:"error_code"`
+		Message   string `json:"message"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&unauthEnv)
+	if unauthEnv.Status || unauthEnv.ErrorCode != "UNAUTHORIZED" || unauthEnv.Message != "Unauthorized" {
+		t.Fatalf("unexpected 401 envelope: %+v", unauthEnv)
 	}
 
 	// 3. Unverified user CAN read/list projects (limited feature)
@@ -285,6 +298,15 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected 403 for unverified POST /api/projects, got %d", resp.StatusCode)
 	}
+	var forbiddenEnv struct {
+		Status    bool           `json:"status"`
+		ErrorCode string         `json:"error_code"`
+		Data      map[string]any `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&forbiddenEnv)
+	if forbiddenEnv.Status || forbiddenEnv.ErrorCode != "EMAIL_NOT_VERIFIED" || forbiddenEnv.Data["limited"] != true {
+		t.Fatalf("unexpected 403 envelope: %+v", forbiddenEnv)
+	}
 
 	// 5. Verify email and refresh session to obtain verified Bearer token
 	verifyReq := httptest.NewRequest(http.MethodPost, "/api/verify-email", strings.NewReader(`{"token":"`+mailer.verifyToken+`"}`))
@@ -300,9 +322,12 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /api/refresh after verify, got %d", resp.StatusCode)
 	}
-	var verifiedBody map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&verifiedBody)
-	verifiedHeader := "Bearer " + verifiedBody["accessToken"].(string)
+	var verifiedEnv struct {
+		Status bool           `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&verifiedEnv)
+	verifiedHeader := "Bearer " + verifiedEnv.Data["accessToken"].(string)
 
 	// 6. Verified user CAN create projects -> 201 Created
 	createReq2 := httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewBufferString(projBody))
@@ -335,12 +360,16 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on login with new password, got %d", resp.StatusCode)
 	}
-	var tokenResp map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&tokenResp)
+	var tokenEnv struct {
+		Status bool           `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&tokenEnv)
+	tokenResp := tokenEnv.Data
 	accessTok, _ := tokenResp["accessToken"].(string)
 	refreshTok, _ := tokenResp["refreshToken"].(string)
-	if accessTok == "" || refreshTok == "" || tokenResp["jti"] == "" {
-		t.Fatalf("expected accessToken, refreshToken, and jti, got %v", tokenResp)
+	if !tokenEnv.Status || accessTok == "" || refreshTok == "" || tokenResp["jti"] == "" {
+		t.Fatalf("expected accessToken, refreshToken, and jti, got %+v", tokenEnv)
 	}
 
 	// 9. Bearer JWT works on /api/me
@@ -358,19 +387,22 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /api/refresh, got %d", resp.StatusCode)
 	}
-	var rotatedResp map[string]any
-	_ = json.NewDecoder(resp.Body).Decode(&rotatedResp)
-	rotatedAccess, _ := rotatedResp["accessToken"].(string)
-	if rotatedAccess == "" || rotatedResp["jti"] == tokenResp["jti"] {
-		t.Fatalf("expected rotated accessToken and new jti, got %v", rotatedResp)
+	var rotatedEnv struct {
+		Status bool           `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&rotatedEnv)
+	rotatedAccess, _ := rotatedEnv.Data["accessToken"].(string)
+	if !rotatedEnv.Status || rotatedAccess == "" || rotatedEnv.Data["jti"] == tokenResp["jti"] {
+		t.Fatalf("expected rotated accessToken and new jti, got %+v", rotatedEnv)
 	}
 
 	// 11. Logout revokes jti so rotatedAccess is immediately rejected
 	logoutReq := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
 	logoutReq.Header.Set("Authorization", "Bearer "+rotatedAccess)
 	resp, _ = app.Test(logoutReq)
-	if resp.StatusCode != http.StatusNoContent {
-		t.Fatalf("expected 204 on /api/logout, got %d", resp.StatusCode)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on /api/logout, got %d", resp.StatusCode)
 	}
 
 	meAfterLogout := httptest.NewRequest(http.MethodGet, "/api/me", nil)

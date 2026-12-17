@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -49,6 +50,13 @@ func TestRateLimiterPerIPAndPerUser(t *testing.T) {
 	}
 	if resp.Header.Get(fiber.HeaderRetryAfter) == "" {
 		t.Error("expected Retry-After header on 429 response")
+	}
+	var rateEnv APIResponse
+	if err := json.NewDecoder(resp.Body).Decode(&rateEnv); err != nil {
+		t.Fatalf("expected JSON 429 envelope: %v", err)
+	}
+	if rateEnv.Status || rateEnv.ErrorCode != ErrCodeRateLimitExceeded {
+		t.Fatalf("unexpected 429 envelope: %+v", rateEnv)
 	}
 
 	// 2. Probe path /healthz is never rate limited

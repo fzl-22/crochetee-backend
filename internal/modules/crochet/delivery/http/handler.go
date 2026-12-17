@@ -53,7 +53,7 @@ func (h *Handler) ListProjects(c fiber.Ctx) error {
 	if err != nil {
 		return mapError(c, err)
 	}
-	return c.JSON(projects)
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "projects fetched", projects)
 }
 
 func (h *Handler) GetProject(c fiber.Ctx) error {
@@ -67,7 +67,7 @@ func (h *Handler) GetProject(c fiber.Ctx) error {
 	if err != nil {
 		return mapError(c, err)
 	}
-	return c.JSON(project)
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "project fetched", project)
 }
 
 func (h *Handler) CreateProject(c fiber.Ctx) error {
@@ -77,15 +77,15 @@ func (h *Handler) CreateProject(c fiber.Ctx) error {
 
 	userID, _ := middleware.CurrentUserID(c)
 	var input domain.CrochetProject
-	if err := c.Bind().Body(&input); err != nil {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+	if ok, err := middleware.BindJSON(c, &input); !ok {
+		return err
 	}
 
 	created, err := h.usecase.CreateProject(c.Context(), userID, input)
 	if err != nil {
 		return mapError(c, err)
 	}
-	return c.Status(fiber.StatusCreated).JSON(created)
+	return middleware.HTTPSuccess(c, fiber.StatusCreated, "project created", created)
 }
 
 func (h *Handler) UpdateProject(c fiber.Ctx) error {
@@ -96,15 +96,15 @@ func (h *Handler) UpdateProject(c fiber.Ctx) error {
 	userID, _ := middleware.CurrentUserID(c)
 	id := strings.Clone(c.Params("id"))
 	var input domain.CrochetProject
-	if err := c.Bind().Body(&input); err != nil {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, err)
+	if ok, err := middleware.BindJSON(c, &input); !ok {
+		return err
 	}
 
 	updated, err := h.usecase.UpdateProject(c.Context(), userID, id, input)
 	if err != nil {
 		return mapError(c, err)
 	}
-	return c.JSON(updated)
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "project updated", updated)
 }
 
 func (h *Handler) DeleteProject(c fiber.Ctx) error {
@@ -117,19 +117,19 @@ func (h *Handler) DeleteProject(c fiber.Ctx) error {
 	if err := h.usecase.DeleteProject(c.Context(), userID, id); err != nil {
 		return mapError(c, err)
 	}
-	return c.SendStatus(fiber.StatusNoContent)
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "project deleted", nil)
 }
 
 func mapError(c fiber.Ctx, err error) error {
 	if errors.Is(err, domain.ErrUnauthorized) {
-		return middleware.HTTPError(c, fiber.StatusUnauthorized, err)
+		return middleware.HTTPErrorWithCode(c, fiber.StatusUnauthorized, middleware.ErrCodeUnauthorized, err, nil)
 	}
 	if errors.Is(err, domain.ErrNotFound) {
-		return middleware.HTTPError(c, fiber.StatusNotFound, err)
+		return middleware.HTTPErrorWithCode(c, fiber.StatusNotFound, middleware.ErrCodeNotFound, err, nil)
 	}
 	var badReqErr *usecase.BadRequestError
 	if errors.As(err, &badReqErr) {
-		return middleware.HTTPError(c, fiber.StatusBadRequest, badReqErr.Err)
+		return middleware.HTTPErrorWithCode(c, fiber.StatusBadRequest, middleware.ErrCodeValidation, badReqErr.Err, nil)
 	}
 	return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 }

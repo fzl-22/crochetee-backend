@@ -33,7 +33,8 @@ type Server struct {
 
 func New(cfg ServerConfig) *Server {
 	app := fiber.New(fiber.Config{
-		ReadTimeout: 60 * time.Second,
+		ReadTimeout:  60 * time.Second,
+		ErrorHandler: middleware.GlobalErrorHandler,
 	})
 
 	app.Use(cors.New(cors.Config{

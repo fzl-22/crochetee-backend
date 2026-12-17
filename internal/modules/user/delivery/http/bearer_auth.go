@@ -59,11 +59,13 @@ func BearerAuth(accountUC usecase.AccountUsecase, rateLimiters ...*middleware.Ra
 func RequireVerifiedEmail() fiber.Handler {
 	return func(c fiber.Ctx) error {
 		if !middleware.IsCurrentUserVerified(c) {
-			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
-				"code":    "EMAIL_NOT_VERIFIED",
-				"error":   "please verify your email address to unlock this feature",
-				"limited": true,
-			})
+			return middleware.HTTPErrorWithCode(
+				c,
+				fiber.StatusForbidden,
+				middleware.ErrCodeEmailNotVerified,
+				errors.New("please verify your email address to unlock this feature"),
+				fiber.Map{"limited": true},
+			)
 		}
 		return c.Next()
 	}

@@ -234,10 +234,20 @@ func TestServerModulesIntegration(t *testing.T) {
 		t.Errorf("GET /readyz after DB recovery status = %d, want 200", resp.StatusCode)
 	}
 
-	// 3. POST /api/login unauthorized vs authorized (JSON body -> Bearer JWT)
+	// 3. POST /api/login unauthorized (empty body -> 400 BAD_REQUEST, wrong creds -> 401 INVALID_CREDENTIALS) vs authorized
 	resp, _ = app.Test(httptest.NewRequest(http.MethodPost, "/api/login", nil))
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Errorf("empty /api/login status = %d, want 400", resp.StatusCode)
+	}
+	wrongCredsReq := httptest.NewRequest(
+		http.MethodPost,
+		"/api/login",
+		strings.NewReader(`{"identifier":"frodo","password":"wrong"}`),
+	)
+	wrongCredsReq.Header.Set("Content-Type", "application/json")
+	resp, _ = app.Test(wrongCredsReq)
 	if resp.StatusCode != http.StatusUnauthorized {
-		t.Errorf("unauthenticated /api/login status = %d, want 401", resp.StatusCode)
+		t.Errorf("wrong credentials /api/login status = %d, want 401", resp.StatusCode)
 	}
 
 	loginReq := httptest.NewRequest(
@@ -250,11 +260,14 @@ func TestServerModulesIntegration(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authenticated /api/login status = %d, want 200", resp.StatusCode)
 	}
-	var loginPayload map[string]any
+	var loginPayload struct {
+		Status bool           `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
 	_ = json.NewDecoder(resp.Body).Decode(&loginPayload)
-	accessToken, _ := loginPayload["accessToken"].(string)
-	if accessToken == "" {
-		t.Fatalf("expected accessToken from /api/login, got %v", loginPayload)
+	accessToken, _ := loginPayload.Data["accessToken"].(string)
+	if !loginPayload.Status || accessToken == "" {
+		t.Fatalf("expected status=true and accessToken from /api/login, got %+v", loginPayload)
 	}
 	authHeader := "Bearer " + accessToken
 

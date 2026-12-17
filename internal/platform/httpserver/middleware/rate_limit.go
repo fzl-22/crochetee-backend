@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"sync"
@@ -127,11 +128,13 @@ func (rl *RateLimiter) Middleware() fiber.Handler {
 
 		if !allowed {
 			c.Set(fiber.HeaderRetryAfter, fmt.Sprintf("%d", retryAfter))
-			return c.Status(fiber.StatusTooManyRequests).JSON(fiber.Map{
-				"code":       "RATE_LIMIT_EXCEEDED",
-				"error":      "too many requests, please try again later",
-				"retryAfter": retryAfter,
-			})
+			return HTTPErrorWithCode(
+				c,
+				fiber.StatusTooManyRequests,
+				ErrCodeRateLimitExceeded,
+				errors.New("too many requests, please try again later"),
+				fiber.Map{"retry_after": retryAfter},
+			)
 		}
 
 		return c.Next()
