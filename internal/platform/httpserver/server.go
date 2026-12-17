@@ -83,7 +83,7 @@ func (s *Server) Start() error {
 		ListenerNetwork:       fiber.NetworkTCP,
 		ListenerAddrFunc: func(addr net.Addr) {
 			if tcpAddr, ok := addr.(*net.TCPAddr); ok {
-				s.logger.Info("Linko server listening", slog.Int("port", tcpAddr.Port))
+				s.logger.Info("Crochetee server listening", slog.Int("port", tcpAddr.Port))
 			}
 		},
 	})

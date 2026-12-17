@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	CurrentEULAVersion       = "1.0.0"
+	CurrentEULAVersion       = "1.0.1"
 	CurrentEULAEffectiveDate = "2026-12-17"
 )
 
@@ -54,13 +54,13 @@ type EULAComparison struct {
 }
 
 func GetCurrentEULA() EULADocument {
-	content := `END-USER LICENSE AGREEMENT (EULA) — crochetee (Version 1.0.0)
+	content := `END-USER LICENSE AGREEMENT (EULA) — Crochetee (Version 1.0.1)
 
 1. PERSONAL PROJECT NOTICE
-crochetee is an independent personal and experimental software project provided for personal, creative, and non-commercial use. It is not an enterprise or guaranteed commercial service.
+Crochetee is an independent personal and experimental software project provided for personal, creative, and non-commercial use. It is not an enterprise or guaranteed commercial service.
 
 2. LICENSE GRANT
-Subject to your acceptance of and compliance with this Agreement, you are granted a limited, non-exclusive, non-transferable, revocable license to access and use crochetee for creating and viewing crochet patterns.
+Subject to your acceptance of and compliance with this Agreement, you are granted a limited, non-exclusive, non-transferable, revocable license to access and use Crochetee for creating and viewing crochet patterns.
 
 3. NO WARRANTY ("AS IS")
 THE SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AVAILABILITY, OR NON-INFRINGEMENT.
@@ -69,7 +69,7 @@ THE SERVICE IS PROVIDED "AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND
 THE OPERATOR MAKES NO GUARANTEE REGARDING DATA PERSISTENCE, SECURITY, BACKUPS, OR UPTIME. WE ARE NOT RESPONSIBLE OR LIABLE FOR ANY LOSS, CORRUPTION, UNAUTHORIZED ACCESS, OR DELETION OF YOUR ACCOUNT, PATTERNS, OR SAVED DATA. YOU ARE SOLELY RESPONSIBLE FOR MAINTAINING YOUR OWN BACKUPS OF ANY PATTERNS OR INFORMATION YOU STORE ON THIS SERVICE.
 
 5. LIMITATION OF LIABILITY
-TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE AUTHOR OR OPERATOR OF crochetee BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES ARISING OUT OF OR RELATED TO YOUR USE OF, OR INABILITY TO USE, THE SERVICE.
+TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL THE AUTHOR OR OPERATOR OF Crochetee BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, OR PUNITIVE DAMAGES ARISING OUT OF OR RELATED TO YOUR USE OF, OR INABILITY TO USE, THE SERVICE.
 
 6. MODIFICATION & TERMINATION
 The operator may modify, suspend, or discontinue the service, or delete stored data, at any time without notice or liability.
@@ -80,7 +80,7 @@ This EULA may be updated from time to time under a new version number. Continued
 	sum := sha256.Sum256([]byte(content))
 	return EULADocument{
 		Version:       CurrentEULAVersion,
-		Title:         "crochetee End-User License Agreement (EULA)",
+		Title:         "Crochetee End-User License Agreement (EULA)",
 		EffectiveDate: CurrentEULAEffectiveDate,
 		Content:       content,
 		ContentSHA256: hex.EncodeToString(sum[:]),

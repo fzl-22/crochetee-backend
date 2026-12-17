@@ -17,7 +17,7 @@ func RunMigrations(ctx context.Context, db *gorm.DB, migrationsFS fs.FS, logger 
 		return fmt.Errorf("get sql.DB for migrations: %w", err)
 	}
 
-	// Acquire a PostgreSQL session-level advisory lock so multiple Linko
+	// Acquire a PostgreSQL session-level advisory lock so multiple Crochetee
 	// instances starting concurrently serialize migrations without racing.
 	sessionLocker, err := lock.NewPostgresSessionLocker()
 	if err != nil {

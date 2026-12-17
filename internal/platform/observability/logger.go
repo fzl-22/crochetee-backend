@@ -22,7 +22,7 @@ import (
 
 type CloseFunc func() error
 
-// LoggerConfig carries the logger settings that Linko owns and reads through
+// LoggerConfig carries the logger settings that Crochetee owns and reads through
 // its own configuration (Viper), so they work from .env, environment
 // variables, or CLI flags.
 type LoggerConfig struct {

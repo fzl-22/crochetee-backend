@@ -289,7 +289,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	if err != nil || versionsResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/eula/versions status=%v err=%v", versionsResp.StatusCode, err)
 	}
-	cmpResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/eula/compare?from=1.0.0&to=1.0.0", nil))
+	cmpResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/eula/compare?from="+domain.CurrentEULAVersion+"&to="+domain.CurrentEULAVersion, nil))
 	if err != nil || cmpResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET /api/eula/compare status=%v err=%v", cmpResp.StatusCode, err)
 	}

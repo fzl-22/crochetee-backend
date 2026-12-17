@@ -34,7 +34,7 @@ const (
 	metricExportPeriod  = 15 * time.Second
 )
 
-// TelemetryConfig configures Linko's vendor-neutral OpenTelemetry OTLP pipeline.
+// TelemetryConfig configures Crochetee's vendor-neutral OpenTelemetry OTLP pipeline.
 type TelemetryConfig struct {
 	ServiceName          string
 	Env                  string
@@ -107,7 +107,7 @@ func InitTelemetry(ctx context.Context, cfg TelemetryConfig) (*Telemetry, error)
 
 	serviceName := strings.TrimSpace(cfg.ServiceName)
 	if serviceName == "" {
-		serviceName = "linko"
+		serviceName = "crochetee"
 	}
 
 	res, err := resource.New(
@@ -240,7 +240,7 @@ func deltaTemporalitySelector(kind sdkmetric.InstrumentKind) metricdata.Temporal
 	}
 }
 
-// StartSpan starts a child OpenTelemetry span using Linko's tracer and returns
+// StartSpan starts a child OpenTelemetry span using Crochetee's tracer and returns
 // the derived context alongside the span. When tracing is disabled, Start returns
 // a zero-allocation no-op span.
 func StartSpan(ctx context.Context, name string, opts ...trace.SpanStartOption) (context.Context, trace.Span) {
@@ -251,7 +251,7 @@ func StartSpan(ctx context.Context, name string, opts ...trace.SpanStartOption) 
 }
 
 // RecordError records err on the active OpenTelemetry span in ctx (if recording),
-// applying Linko's ReplaceAttr PII redaction to structured errattr fields,
+// applying Crochetee's ReplaceAttr PII redaction to structured errattr fields,
 // attaching pkg/errors stack traces when available, and marking the span status
 // as codes.Error so APM backends (New Relic Errors Inbox, Elastic APM, Jaeger)
 // surface the failure.

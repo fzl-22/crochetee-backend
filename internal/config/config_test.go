@@ -31,7 +31,7 @@ func clearConfigEnv(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "")
 	t.Setenv("ENV", "")
 	t.Setenv("LOG_LEVEL", "")
-	t.Setenv("LINKO_LOG_FILE", "")
+	t.Setenv("CROCHETEE_LOG_FILE", "")
 	t.Setenv("AUTO_MIGRATE", "")
 }
 
@@ -60,8 +60,8 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfg.DBName != DefaultDBName {
 		t.Errorf("DBName = %q, want %q", cfg.DBName, DefaultDBName)
 	}
-	if got := cfg.DatabaseURL(); got != "postgres://linko:linko@localhost:5432/linko" {
-		t.Errorf("DatabaseURL() = %q, want %q", got, "postgres://linko:linko@localhost:5432/linko")
+	if got := cfg.DatabaseURL(); got != "postgres://crochetee:crochetee@localhost:5432/crochetee" {
+		t.Errorf("DatabaseURL() = %q, want %q", got, "postgres://crochetee:crochetee@localhost:5432/crochetee")
 	}
 	if cfg.DBSSLEnabled {
 		t.Errorf("DBSSLEnabled = true, want false by default")
@@ -113,12 +113,12 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("PORT", "9091")
 	t.Setenv("ENV", "production")
 	t.Setenv("AUTO_MIGRATE", "false")
-	t.Setenv("LINKO_LOG_FILE", "linko.log")
+	t.Setenv("CROCHETEE_LOG_FILE", "crochetee.log")
 	t.Setenv("DB_USER", "admin")
 	t.Setenv("DB_PASSWORD", "s3cret")
 	t.Setenv("DB_HOST", "db.example.com")
 	t.Setenv("DB_PORT", "5433")
-	t.Setenv("DB_NAME", "linko_prod")
+	t.Setenv("DB_NAME", "crochetee_prod")
 	t.Setenv("DB_SSL_ENABLED", "true")
 	t.Setenv("DB_MAX_OPEN_CONNS", "50")
 	t.Setenv("DB_MAX_IDLE_CONNS", "20")
@@ -126,7 +126,7 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("SHUTDOWN_TIMEOUT", "8s")
 	t.Setenv("SHUTDOWN_DRAIN_DELAY", "3s")
 	t.Setenv("SHUTDOWN_DRAIN_DELAY", "3s")
-	t.Setenv("OTEL_SERVICE_NAME", "linko-api")
+	t.Setenv("OTEL_SERVICE_NAME", "crochetee-api")
 	t.Setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://otlp.nr-data.net")
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "api-key=0123456789abcdef0123456789abcdef01234567,x-env=prod%20us")
 	t.Setenv("OTEL_LOG_FORWARDING_ENABLED", "false")
@@ -147,8 +147,8 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfgEnv.LogLevel != "info" {
 		t.Errorf("LogLevel = %q, want info default when ENV=production", cfgEnv.LogLevel)
 	}
-	if cfgEnv.OTELServiceName != "linko-api" {
-		t.Errorf("OTELServiceName = %q, want linko-api", cfgEnv.OTELServiceName)
+	if cfgEnv.OTELServiceName != "crochetee-api" {
+		t.Errorf("OTELServiceName = %q, want crochetee-api", cfgEnv.OTELServiceName)
 	}
 	if cfgEnv.OTELExporterOTLPEndpoint != "https://otlp.nr-data.net" {
 		t.Errorf("OTELExporterOTLPEndpoint = %q, want https://otlp.nr-data.net", cfgEnv.OTELExporterOTLPEndpoint)
@@ -172,7 +172,7 @@ func TestLoadDotEnvFile(t *testing.T) {
 	clearConfigEnv(t)
 
 	envFile := filepath.Join(t.TempDir(), ".env")
-	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=linko_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Runtime\nENV=staging\nLOG_LEVEL=warn\nLOG_LEVEL=warn\nAUTO_MIGRATE=false\n"
+	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=crochetee_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Runtime\nENV=staging\nLOG_LEVEL=warn\nLOG_LEVEL=warn\nAUTO_MIGRATE=false\n"
 	if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 		t.Fatalf("write temp .env: %v", err)
 	}
@@ -195,18 +195,18 @@ func TestDatabaseURL(t *testing.T) {
 	}{
 		{
 			name:    "defaults",
-			cfg:     Config{DBUser: "linko", DBPassword: "linko", DBHost: "localhost", DBPort: 5432, DBName: "linko"},
-			wantURL: "postgres://linko:linko@localhost:5432/linko",
+			cfg:     Config{DBUser: "crochetee", DBPassword: "crochetee", DBHost: "localhost", DBPort: 5432, DBName: "crochetee"},
+			wantURL: "postgres://crochetee:crochetee@localhost:5432/crochetee",
 		},
 		{
 			name:    "no password omits credentials separator",
-			cfg:     Config{DBUser: "linko", DBHost: "localhost", DBPort: 5432, DBName: "linko"},
-			wantURL: "postgres://linko@localhost:5432/linko",
+			cfg:     Config{DBUser: "crochetee", DBHost: "localhost", DBPort: 5432, DBName: "crochetee"},
+			wantURL: "postgres://crochetee@localhost:5432/crochetee",
 		},
 		{
 			name:    "special characters in password are escaped",
-			cfg:     Config{DBUser: "linko", DBPassword: "p@ss:w/rd?x&y=z", DBHost: "localhost", DBPort: 5432, DBName: "linko"},
-			wantURL: "postgres://linko:p%40ss%3Aw%2Frd%3Fx&y=z@localhost:5432/linko",
+			cfg:     Config{DBUser: "crochetee", DBPassword: "p@ss:w/rd?x&y=z", DBHost: "localhost", DBPort: 5432, DBName: "crochetee"},
+			wantURL: "postgres://crochetee:p%40ss%3Aw%2Frd%3Fx&y=z@localhost:5432/crochetee",
 		},
 	}
 
@@ -224,7 +224,7 @@ func TestConfigSanitization(t *testing.T) {
 
 	t.Setenv("ENV", "  PROD  ")
 	t.Setenv("LOG_LEVEL", "  WARNING  ")
-	t.Setenv("LINKO_LOG_FILE", "  ./logs//app.log  ")
+	t.Setenv("CROCHETEE_LOG_FILE", "  ./logs//app.log  ")
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "  DELTA  ")
 
 	cfg, err := Load(nil)
@@ -300,7 +300,7 @@ func TestConfigValidationErrors(t *testing.T) {
 		},
 		{
 			name:       "log file points to existing directory",
-			env:        map[string]string{"LINKO_LOG_FILE": existingDir},
+			env:        map[string]string{"CROCHETEE_LOG_FILE": existingDir},
 			wantErrSub: "points to an existing directory",
 		},
 	}

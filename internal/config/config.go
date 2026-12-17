@@ -21,18 +21,18 @@ import (
 const (
 	DefaultPort               = 8899
 	DefaultEnv                = "development"
-	DefaultDBUser             = "linko"
-	DefaultDBPassword         = "linko"
+	DefaultDBUser             = "crochetee"
+	DefaultDBPassword         = "crochetee"
 	DefaultDBHost             = "localhost"
 	DefaultDBPort             = 5432
-	DefaultDBName             = "linko"
+	DefaultDBName             = "crochetee"
 	DefaultDBSSLEnabled       = false
 	DefaultDBMaxOpenConns     = 25
 	DefaultDBMaxIdleConns     = 10
 	DefaultDBConnMaxLifetime  = 5 * time.Minute
 	DefaultShutdownTimeout    = 10 * time.Second
 	DefaultShutdownDrainDelay = 2 * time.Second
-	DefaultOTELServiceName    = "linko"
+	DefaultOTELServiceName    = "crochetee"
 	DefaultOTELLogForwarding  = true
 	TemporalityDelta          = "delta"
 	TemporalityCumulative     = "cumulative"
@@ -78,7 +78,7 @@ type Config struct {
 	Env                      string        `mapstructure:"ENV"`
 	LogLevel                 string        `mapstructure:"LOG_LEVEL"`
 	Hostname                 string        `mapstructure:"-"`
-	LogFile                  string        `mapstructure:"LINKO_LOG_FILE"`
+	LogFile                  string        `mapstructure:"CROCHETEE_LOG_FILE"`
 	AutoMigrate              bool          `mapstructure:"AUTO_MIGRATE"`
 }
 
@@ -104,7 +104,7 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "")
 	v.SetDefault("ENV", DefaultEnv)
 	v.SetDefault("LOG_LEVEL", "")
-	v.SetDefault("LINKO_LOG_FILE", "")
+	v.SetDefault("CROCHETEE_LOG_FILE", "")
 	v.SetDefault("AUTO_MIGRATE", true)
 
 	// Load optional .env file if present (environment variables and flags take precedence).
@@ -142,7 +142,7 @@ func Load(args []string) (Config, error) {
 		"OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE",
 		"ENV",
 		"LOG_LEVEL",
-		"LINKO_LOG_FILE",
+		"CROCHETEE_LOG_FILE",
 		"AUTO_MIGRATE",
 	}
 	for _, key := range envKeys {
@@ -151,7 +151,7 @@ func Load(args []string) (Config, error) {
 		}
 	}
 
-	fs := pflag.NewFlagSet("linko", pflag.ContinueOnError)
+	fs := pflag.NewFlagSet("crochetee", pflag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.IntP("port", "p", DefaultPort, "port to listen on")
 	fs.Bool("auto-migrate", true, "run Goose database migrations automatically on startup")

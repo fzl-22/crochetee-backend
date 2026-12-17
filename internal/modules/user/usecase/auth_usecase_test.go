@@ -417,14 +417,14 @@ func TestRefreshTokenRotationAndJTIRevocation(t *testing.T) {
 func TestEULAVersioningAndCompareDiff(t *testing.T) {
 	ctx := context.Background()
 	repo := newStubUserRepo()
-	// Simulate upgrading active EULA from 1.0.0 -> 1.1.0
-	v1 := repo.eulaDocs["1.0.0"]
-	v1.IsActive = false
-	repo.eulaDocs["1.0.0"] = v1
+	// Simulate upgrading active EULA from 1.0.1 -> 1.1.0
+	vPrev := repo.eulaDocs[domain.CurrentEULAVersion]
+	vPrev.IsActive = false
+	repo.eulaDocs[domain.CurrentEULAVersion] = vPrev
 	repo.eulaDocs["1.1.0"] = domain.EULADocument{
 		Version:  "1.1.0",
-		Title:    "crochetee End-User License Agreement (EULA)",
-		Content:  v1.Content + "\n\n8. EXPORT\nYou may export your patterns as JSON anytime.",
+		Title:    "Crochetee End-User License Agreement (EULA)",
+		Content:  vPrev.Content + "\n\n8. EXPORT\nYou may export your patterns as JSON anytime.",
 		IsActive: true,
 	}
 
@@ -434,11 +434,11 @@ func TestEULAVersioningAndCompareDiff(t *testing.T) {
 		t.Fatalf("expected active EULA 1.1.0, got %+v (err=%v)", active, err)
 	}
 
-	cmp, err := uc.CompareEULA(ctx, "1.0.0", "")
+	cmp, err := uc.CompareEULA(ctx, domain.CurrentEULAVersion, "")
 	if err != nil {
 		t.Fatalf("CompareEULA failed: %v", err)
 	}
-	if cmp.FromVersion != "1.0.0" || cmp.ToVersion != "1.1.0" {
+	if cmp.FromVersion != domain.CurrentEULAVersion || cmp.ToVersion != "1.1.0" {
 		t.Fatalf("unexpected versions in comparison: %+v", cmp)
 	}
 
