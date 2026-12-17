@@ -22,9 +22,23 @@ type AuthUsecase interface {
 	Authenticate(ctx context.Context, usernameOrEmail, password string) (*domain.User, error)
 }
 
+type RegisterInput struct {
+	Username     string
+	Email        string
+	Password     string
+	EULAAccepted bool
+	EULAVersion  string
+	IPAddress    string
+	UserAgent    string
+}
+
 type AccountUsecase interface {
 	AuthUsecase
-	Register(ctx context.Context, username, email, password string) (*domain.User, error)
+	Register(ctx context.Context, input RegisterInput) (*domain.User, error)
+	AcceptEULA(ctx context.Context, userID uuid.UUID, version, ipAddress, userAgent string) (*domain.User, error)
+	GetActiveEULA(ctx context.Context) (*domain.EULADocument, error)
+	ListEULAVersions(ctx context.Context) ([]domain.EULADocument, error)
+	CompareEULA(ctx context.Context, fromVersion, toVersion string) (*domain.EULAComparison, error)
 	VerifyEmail(ctx context.Context, rawToken string) error
 	ResendVerification(ctx context.Context, email string) error
 	ForgotPassword(ctx context.Context, email string) error
@@ -52,6 +66,7 @@ type authUsecase struct {
 	userRepo        domain.UserRepository
 	tokenRepo       domain.UserTokenRepository
 	refreshRepo     domain.RefreshTokenRepository
+	eulaRepo        domain.EULARepository
 	emailSender     domain.EmailSender
 	hasher          domain.PasswordHasher
 	jwtManager      *security.JWTManager
@@ -84,10 +99,15 @@ func NewAccountUsecase(
 	if len(refreshRepo) > 0 {
 		rRepo = refreshRepo[0]
 	}
+	var eRepo domain.EULARepository
+	if cast, ok := userRepo.(domain.EULARepository); ok {
+		eRepo = cast
+	}
 	return &authUsecase{
 		userRepo:        userRepo,
 		tokenRepo:       tokenRepo,
 		refreshRepo:     rRepo,
+		eulaRepo:        eRepo,
 		emailSender:     emailSender,
 		hasher:          hasher,
 		jwtManager:      security.NewJWTManager("crochetee-dev-secret-change-me", 15*time.Minute),
@@ -132,9 +152,66 @@ func (u *authUsecase) Authenticate(ctx context.Context, usernameOrEmail, passwor
 	return user, nil
 }
 
-func (u *authUsecase) Register(ctx context.Context, username, email, password string) (*domain.User, error) {
-	cleanUser := strings.TrimSpace(username)
-	cleanEmail := strings.ToLower(strings.TrimSpace(email))
+func (u *authUsecase) GetActiveEULA(ctx context.Context) (*domain.EULADocument, error) {
+	if u.eulaRepo == nil {
+		return nil, domain.ErrEULANotFound
+	}
+	return u.eulaRepo.GetActiveEULA(ctx)
+}
+
+func (u *authUsecase) ListEULAVersions(ctx context.Context) ([]domain.EULADocument, error) {
+	if u.eulaRepo == nil {
+		return nil, domain.ErrEULANotFound
+	}
+	return u.eulaRepo.ListEULAVersions(ctx)
+}
+
+func (u *authUsecase) CompareEULA(ctx context.Context, fromVersion, toVersion string) (*domain.EULAComparison, error) {
+	if u.eulaRepo == nil {
+		return nil, domain.ErrEULANotFound
+	}
+	cleanFrom := strings.TrimSpace(fromVersion)
+	if cleanFrom == "" {
+		return nil, &BadRequestError{Err: errors.New("from version is required")}
+	}
+	fromDoc, err := u.eulaRepo.GetEULAByVersion(ctx, cleanFrom)
+	if err != nil {
+		return nil, err
+	}
+
+	cleanTo := strings.TrimSpace(toVersion)
+	var toDoc *domain.EULADocument
+	if cleanTo == "" {
+		toDoc, err = u.GetActiveEULA(ctx)
+	} else {
+		toDoc, err = u.eulaRepo.GetEULAByVersion(ctx, cleanTo)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	diff := domain.ComputeEULADiff(*fromDoc, *toDoc)
+	return &diff, nil
+}
+
+func (u *authUsecase) Register(ctx context.Context, input RegisterInput) (*domain.User, error) {
+	if !input.EULAAccepted {
+		return nil, &BadRequestError{Err: domain.ErrEULARequired}
+	}
+	activeEULA, err := u.GetActiveEULA(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cleanVersion := strings.TrimSpace(input.EULAVersion)
+	if cleanVersion != "" && cleanVersion != activeEULA.Version {
+		return nil, &BadRequestError{Err: domain.ErrEULAVersionMismatch}
+	}
+	if cleanVersion == "" {
+		cleanVersion = activeEULA.Version
+	}
+
+	cleanUser := strings.TrimSpace(input.Username)
+	cleanEmail := strings.ToLower(strings.TrimSpace(input.Email))
 
 	if len(cleanUser) < 3 {
 		return nil, &BadRequestError{Err: errors.New("username must be at least 3 characters")}
@@ -142,30 +219,78 @@ func (u *authUsecase) Register(ctx context.Context, username, email, password st
 	if _, err := mail.ParseAddress(cleanEmail); err != nil {
 		return nil, &BadRequestError{Err: errors.New("invalid email address")}
 	}
-	if len(password) < 8 {
+	if len(input.Password) < 8 {
 		return nil, &BadRequestError{Err: errors.New("password must be at least 8 characters")}
 	}
 
-	hash, err := u.hasher.Hash(ctx, password)
+	hash, err := u.hasher.Hash(ctx, input.Password)
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
 
+	now := time.Now().UTC()
 	user := &domain.User{
-		ID:            uuid.New(),
-		Username:      cleanUser,
-		Email:         cleanEmail,
-		PasswordHash:  hash,
-		EmailVerified: false,
+		ID:             uuid.New(),
+		Username:       cleanUser,
+		Email:          cleanEmail,
+		PasswordHash:   hash,
+		EmailVerified:  false,
+		EULAVersion:    cleanVersion,
+		EULAAcceptedAt: &now,
 	}
 	if err := u.userRepo.Create(ctx, user); err != nil {
 		return nil, err
+	}
+
+	if u.eulaRepo != nil {
+		if err := u.eulaRepo.RecordEULAAcceptance(ctx, &domain.UserEULAAcceptance{
+			ID:          uuid.New(),
+			UserID:      user.ID,
+			EULAVersion: cleanVersion,
+			AcceptedAt:  now,
+			IPAddress:   input.IPAddress,
+			UserAgent:   input.UserAgent,
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := u.issueAndSendVerification(ctx, user); err != nil {
 		return nil, err
 	}
 	return user, nil
+}
+
+func (u *authUsecase) AcceptEULA(ctx context.Context, userID uuid.UUID, version, ipAddress, userAgent string) (*domain.User, error) {
+	if userID == uuid.Nil {
+		return nil, domain.ErrUnauthorized
+	}
+	activeEULA, err := u.GetActiveEULA(ctx)
+	if err != nil {
+		return nil, err
+	}
+	cleanVersion := strings.TrimSpace(version)
+	if cleanVersion != activeEULA.Version {
+		return nil, &BadRequestError{Err: domain.ErrEULAVersionMismatch}
+	}
+
+	now := time.Now().UTC()
+	if u.eulaRepo != nil {
+		if err := u.eulaRepo.UpdateUserEULA(ctx, userID, cleanVersion, now); err != nil {
+			return nil, err
+		}
+		if err := u.eulaRepo.RecordEULAAcceptance(ctx, &domain.UserEULAAcceptance{
+			ID:          uuid.New(),
+			UserID:      userID,
+			EULAVersion: cleanVersion,
+			AcceptedAt:  now,
+			IPAddress:   ipAddress,
+			UserAgent:   userAgent,
+		}); err != nil {
+			return nil, err
+		}
+	}
+	return u.userRepo.GetByID(ctx, userID)
 }
 
 func (u *authUsecase) VerifyEmail(ctx context.Context, rawToken string) error {
@@ -314,12 +439,18 @@ func (u *authUsecase) IssueTokenPair(ctx context.Context, user *domain.User) (*d
 		}
 	}
 
+	activeEULA, err := u.GetActiveEULA(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	return &domain.TokenPair{
-		AccessToken:  accessToken,
-		RefreshToken: rawRefresh,
-		JTI:          jti,
-		ExpiresIn:    int64(u.jwtManager.TTL().Seconds()),
-		User:         user,
+		AccessToken:       accessToken,
+		RefreshToken:      rawRefresh,
+		JTI:               jti,
+		ExpiresIn:         int64(u.jwtManager.TTL().Seconds()),
+		ActiveEULAVersion: activeEULA.Version,
+		User:              user,
 	}, nil
 }
 

@@ -38,6 +38,11 @@ func NewHandler(
 }
 
 func (h *Handler) RegisterRoutes(app *fiber.App) {
+	// Public EULA document & version comparison endpoints
+	app.Get("/api/eula", h.GetEULA)
+	app.Get("/api/eula/versions", h.ListEULAVersions)
+	app.Get("/api/eula/compare", h.CompareEULA)
+
 	// Unauthenticated endpoints: rate-limited per client IP
 	app.Post("/api/login", h.rateLimitMiddleware, h.Login)
 	app.Post("/api/register", h.rateLimitMiddleware, h.Register)
@@ -51,12 +56,19 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 	// Authenticated endpoints: rate-limited per user ID inside authMiddleware
 	app.Post("/api/logout", h.authMiddleware, h.Logout)
 	app.Get("/api/me", h.authMiddleware, h.Me)
+	app.Post("/api/eula/accept", h.authMiddleware, h.AcceptEULA)
 }
 
 type registerRequest struct {
-	Username string `json:"username"`
-	Email    string `json:"email"`
-	Password string `json:"password"`
+	Username     string `json:"username"`
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	EULAAccepted bool   `json:"eulaAccepted"`
+	EULAVersion  string `json:"eulaVersion"`
+}
+
+type acceptEULARequest struct {
+	EULAVersion string `json:"eulaVersion"`
 }
 
 type loginRequest struct {
@@ -92,14 +104,21 @@ func buildFeatureFlags(verified bool) fiber.Map {
 	}
 }
 
-func buildUserPayload(u *domain.User) fiber.Map {
+func buildUserPayload(u *domain.User, activeEULAVersion ...string) fiber.Map {
+	targetVer := domain.CurrentEULAVersion
+	if len(activeEULAVersion) > 0 && activeEULAVersion[0] != "" {
+		targetVer = activeEULAVersion[0]
+	}
 	return fiber.Map{
-		"id":            u.ID,
-		"username":      u.Username,
-		"email":         u.Email,
-		"emailVerified": u.EmailVerified,
-		"limitedAccess": !u.EmailVerified,
-		"features":      buildFeatureFlags(u.EmailVerified),
+		"id":              u.ID,
+		"username":        u.Username,
+		"email":           u.Email,
+		"emailVerified":   u.EmailVerified,
+		"limitedAccess":   !u.EmailVerified,
+		"eulaVersion":     u.EULAVersion,
+		"eulaAcceptedAt":  u.EULAAcceptedAt,
+		"needsEulaUpdate": u.EULAVersion != targetVer,
+		"features":        buildFeatureFlags(u.EmailVerified),
 	}
 }
 
@@ -144,17 +163,20 @@ func (h *Handler) Login(c fiber.Ctx) error {
 			return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 		}
 		return middleware.HTTPSuccess(c, fiber.StatusOK, "login successful", fiber.Map{
-			"accessToken":   pair.AccessToken,
-			"refreshToken":  pair.RefreshToken,
-			"tokenType":     "Bearer",
-			"expiresIn":     pair.ExpiresIn,
-			"jti":           pair.JTI,
-			"id":            user.ID,
-			"username":      user.Username,
-			"email":         user.Email,
-			"emailVerified": user.EmailVerified,
-			"limitedAccess": !user.EmailVerified,
-			"features":      buildFeatureFlags(user.EmailVerified),
+			"accessToken":     pair.AccessToken,
+			"refreshToken":    pair.RefreshToken,
+			"tokenType":       "Bearer",
+			"expiresIn":       pair.ExpiresIn,
+			"jti":             pair.JTI,
+			"id":              user.ID,
+			"username":        user.Username,
+			"email":           user.Email,
+			"emailVerified":   user.EmailVerified,
+			"limitedAccess":   !user.EmailVerified,
+			"eulaVersion":     user.EULAVersion,
+			"eulaAcceptedAt":  user.EULAAcceptedAt,
+			"needsEulaUpdate": user.EULAVersion != pair.ActiveEULAVersion,
+			"features":        buildFeatureFlags(user.EmailVerified),
 		})
 	}
 
@@ -174,17 +196,20 @@ func (h *Handler) Refresh(c fiber.Ctx) error {
 		return mapAccountError(c, err)
 	}
 	return middleware.HTTPSuccess(c, fiber.StatusOK, "session refreshed", fiber.Map{
-		"accessToken":   pair.AccessToken,
-		"refreshToken":  pair.RefreshToken,
-		"tokenType":     "Bearer",
-		"expiresIn":     pair.ExpiresIn,
-		"jti":           pair.JTI,
-		"id":            pair.User.ID,
-		"username":      pair.User.Username,
-		"email":         pair.User.Email,
-		"emailVerified": pair.User.EmailVerified,
-		"limitedAccess": !pair.User.EmailVerified,
-		"features":      buildFeatureFlags(pair.User.EmailVerified),
+		"accessToken":     pair.AccessToken,
+		"refreshToken":    pair.RefreshToken,
+		"tokenType":       "Bearer",
+		"expiresIn":       pair.ExpiresIn,
+		"jti":             pair.JTI,
+		"id":              pair.User.ID,
+		"username":        pair.User.Username,
+		"email":           pair.User.Email,
+		"emailVerified":   pair.User.EmailVerified,
+		"limitedAccess":   !pair.User.EmailVerified,
+		"eulaVersion":     pair.User.EULAVersion,
+		"eulaAcceptedAt":  pair.User.EULAAcceptedAt,
+		"needsEulaUpdate": pair.User.EULAVersion != pair.ActiveEULAVersion,
+		"features":        buildFeatureFlags(pair.User.EmailVerified),
 	})
 }
 
@@ -205,6 +230,67 @@ func (h *Handler) Logout(c fiber.Ctx) error {
 	return middleware.HTTPSuccess(c, fiber.StatusOK, "logged out successfully", nil)
 }
 
+func (h *Handler) GetEULA(c fiber.Ctx) error {
+	if h.accountUsecase == nil {
+		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("eula unavailable"))
+	}
+	doc, err := h.accountUsecase.GetActiveEULA(c.Context())
+	if err != nil {
+		return mapAccountError(c, err)
+	}
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "eula fetched", doc)
+}
+
+func (h *Handler) ListEULAVersions(c fiber.Ctx) error {
+	if h.accountUsecase == nil {
+		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("eula versions unavailable"))
+	}
+	versions, err := h.accountUsecase.ListEULAVersions(c.Context())
+	if err != nil {
+		return mapAccountError(c, err)
+	}
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "eula versions fetched", versions)
+}
+
+func (h *Handler) CompareEULA(c fiber.Ctx) error {
+	if h.accountUsecase == nil {
+		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("eula comparison unavailable"))
+	}
+	fromVer := strings.TrimSpace(c.Query("from"))
+	toVer := strings.TrimSpace(c.Query("to"))
+	comparison, err := h.accountUsecase.CompareEULA(c.Context(), fromVer, toVer)
+	if err != nil {
+		return mapAccountError(c, err)
+	}
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "eula comparison fetched", comparison)
+}
+
+func (h *Handler) AcceptEULA(c fiber.Ctx) error {
+	if h.accountUsecase == nil {
+		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("eula acceptance unavailable"))
+	}
+	userID, _ := middleware.CurrentUserID(c)
+	var req acceptEULARequest
+	if ok, err := middleware.BindJSON(c, &req); !ok {
+		return err
+	}
+	user, err := h.accountUsecase.AcceptEULA(
+		c.Context(),
+		userID,
+		req.EULAVersion,
+		strings.Clone(c.IP()),
+		strings.Clone(c.Get(fiber.HeaderUserAgent)),
+	)
+	if err != nil {
+		return mapAccountError(c, err)
+	}
+	activeVer := user.EULAVersion
+	if active, err := h.accountUsecase.GetActiveEULA(c.Context()); err == nil && active != nil {
+		activeVer = active.Version
+	}
+	return middleware.HTTPSuccess(c, fiber.StatusOK, "eula accepted", buildUserPayload(user, activeVer))
+}
+
 func (h *Handler) Register(c fiber.Ctx) error {
 	if h.accountUsecase == nil {
 		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("registration unavailable"))
@@ -215,7 +301,15 @@ func (h *Handler) Register(c fiber.Ctx) error {
 		return err
 	}
 
-	user, err := h.accountUsecase.Register(c.Context(), req.Username, req.Email, req.Password)
+	user, err := h.accountUsecase.Register(c.Context(), usecase.RegisterInput{
+		Username:     req.Username,
+		Email:        req.Email,
+		Password:     req.Password,
+		EULAAccepted: req.EULAAccepted,
+		EULAVersion:  req.EULAVersion,
+		IPAddress:    strings.Clone(c.IP()),
+		UserAgent:    strings.Clone(c.Get(fiber.HeaderUserAgent)),
+	})
 	if err != nil {
 		return mapAccountError(c, err)
 	}
@@ -312,7 +406,11 @@ func (h *Handler) Me(c fiber.Ctx) error {
 
 	if h.accountUsecase != nil {
 		if user, err := h.accountUsecase.GetProfile(c.Context(), userID); err == nil {
-			return middleware.HTTPSuccess(c, fiber.StatusOK, "profile fetched", buildUserPayload(user))
+			activeVer := domain.CurrentEULAVersion
+			if active, err := h.accountUsecase.GetActiveEULA(c.Context()); err == nil && active != nil {
+				activeVer = active.Version
+			}
+			return middleware.HTTPSuccess(c, fiber.StatusOK, "profile fetched", buildUserPayload(user, activeVer))
 		}
 	}
 
@@ -326,6 +424,12 @@ func (h *Handler) Me(c fiber.Ctx) error {
 }
 
 func mapAccountError(c fiber.Ctx, err error) error {
+	if errors.Is(err, domain.ErrEULANotFound) {
+		return middleware.HTTPErrorWithCode(c, fiber.StatusNotFound, middleware.ErrCodeNotFound, err, nil)
+	}
+	if errors.Is(err, domain.ErrEULARequired) || errors.Is(err, domain.ErrEULAVersionMismatch) {
+		return middleware.HTTPErrorWithCode(c, fiber.StatusBadRequest, middleware.ErrCodeEULARequired, err, nil)
+	}
 	if errors.Is(err, domain.ErrConflict) {
 		return middleware.HTTPErrorWithCode(c, fiber.StatusConflict, middleware.ErrCodeConflict, err, nil)
 	}

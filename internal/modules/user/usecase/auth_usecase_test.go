@@ -15,18 +15,22 @@ import (
 )
 
 type stubUserRepo struct {
-	users         map[string]domain.User
-	tokens        map[string]domain.UserToken
-	refreshTokens map[string]domain.RefreshToken
-	revokedJTIs   map[uuid.UUID]bool
+	users           map[string]domain.User
+	tokens          map[string]domain.UserToken
+	refreshTokens   map[string]domain.RefreshToken
+	revokedJTIs     map[uuid.UUID]bool
+	eulaAcceptances []domain.UserEULAAcceptance
+	eulaDocs        map[string]domain.EULADocument
 }
 
 func newStubUserRepo() *stubUserRepo {
+	v1 := domain.GetCurrentEULA()
 	return &stubUserRepo{
 		users:         make(map[string]domain.User),
 		tokens:        make(map[string]domain.UserToken),
 		refreshTokens: make(map[string]domain.RefreshToken),
 		revokedJTIs:   make(map[uuid.UUID]bool),
+		eulaDocs:      map[string]domain.EULADocument{v1.Version: v1},
 	}
 }
 
@@ -160,6 +164,49 @@ func (s *stubUserRepo) IsJTIRevoked(_ context.Context, jti uuid.UUID) (bool, err
 	return s.revokedJTIs[jti], nil
 }
 
+func (s *stubUserRepo) GetActiveEULA(_ context.Context) (*domain.EULADocument, error) {
+	for _, d := range s.eulaDocs {
+		if d.IsActive {
+			c := d
+			return &c, nil
+		}
+	}
+	return nil, domain.ErrEULANotFound
+}
+
+func (s *stubUserRepo) GetEULAByVersion(_ context.Context, version string) (*domain.EULADocument, error) {
+	d, ok := s.eulaDocs[version]
+	if !ok {
+		return nil, domain.ErrEULANotFound
+	}
+	return &d, nil
+}
+
+func (s *stubUserRepo) ListEULAVersions(_ context.Context) ([]domain.EULADocument, error) {
+	out := make([]domain.EULADocument, 0, len(s.eulaDocs))
+	for _, d := range s.eulaDocs {
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func (s *stubUserRepo) RecordEULAAcceptance(_ context.Context, acceptance *domain.UserEULAAcceptance) error {
+	s.eulaAcceptances = append(s.eulaAcceptances, *acceptance)
+	return nil
+}
+
+func (s *stubUserRepo) UpdateUserEULA(_ context.Context, userID uuid.UUID, version string, acceptedAt time.Time) error {
+	for k, u := range s.users {
+		if u.ID == userID {
+			u.EULAVersion = version
+			u.EULAAcceptedAt = &acceptedAt
+			s.users[k] = u
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
 type stubEmailSender struct {
 	lastVerifyToken string
 	lastResetToken  string
@@ -230,10 +277,40 @@ func TestAccountLifecycle(t *testing.T) {
 	mailer := &stubEmailSender{}
 	uc := NewAccountUsecase(repo, repo, mailer, stubHasher{}, nil)
 
-	// 1. Register creates unverified account and sends token
-	user, err := uc.Register(ctx, "mochi", "mochi@yarn.shop", "supersecret")
+	// 0. Register fails if EULA is not accepted or outdated
+	if _, err := uc.Register(ctx, RegisterInput{
+		Username:     "mochi",
+		Email:        "mochi@yarn.shop",
+		Password:     "supersecret",
+		EULAAccepted: false,
+	}); !errors.Is(err, domain.ErrEULARequired) {
+		t.Fatalf("expected ErrEULARequired when EULAAccepted=false, got %v", err)
+	}
+	if _, err := uc.Register(ctx, RegisterInput{
+		Username:     "mochi",
+		Email:        "mochi@yarn.shop",
+		Password:     "supersecret",
+		EULAAccepted: true,
+		EULAVersion:  "0.0.1",
+	}); !errors.Is(err, domain.ErrEULAVersionMismatch) {
+		t.Fatalf("expected ErrEULAVersionMismatch for outdated EULA, got %v", err)
+	}
+
+	// 1. Register creates unverified account with EULA recorded and sends token
+	user, err := uc.Register(ctx, RegisterInput{
+		Username:     "mochi",
+		Email:        "mochi@yarn.shop",
+		Password:     "supersecret",
+		EULAAccepted: true,
+		EULAVersion:  domain.CurrentEULAVersion,
+		IPAddress:    "127.0.0.1",
+		UserAgent:    "vitest",
+	})
 	if err != nil {
 		t.Fatalf("register failed: %v", err)
+	}
+	if user.EULAVersion != domain.CurrentEULAVersion || len(repo.eulaAcceptances) != 1 {
+		t.Fatalf("expected EULA version %s and 1 acceptance audit record, got %q (%d)", domain.CurrentEULAVersion, user.EULAVersion, len(repo.eulaAcceptances))
 	}
 	if user.EmailVerified {
 		t.Fatal("expected new user to start unverified")
@@ -282,7 +359,13 @@ func TestRefreshTokenRotationAndJTIRevocation(t *testing.T) {
 	mailer := &stubEmailSender{}
 	uc := NewAccountUsecase(repo, repo, mailer, stubHasher{}, nil, repo)
 
-	user, err := uc.Register(ctx, "teddy", "teddy@yarn.shop", "password123")
+	user, err := uc.Register(ctx, RegisterInput{
+		Username:     "teddy",
+		Email:        "teddy@yarn.shop",
+		Password:     "password123",
+		EULAAccepted: true,
+		EULAVersion:  domain.CurrentEULAVersion,
+	})
 	if err != nil {
 		t.Fatalf("register failed: %v", err)
 	}
@@ -328,5 +411,44 @@ func TestRefreshTokenRotationAndJTIRevocation(t *testing.T) {
 	}
 	if _, err := uc.ValidateAccessToken(ctx, pair3.AccessToken); !errors.Is(err, domain.ErrUnauthorized) {
 		t.Fatalf("expected ErrUnauthorized after jti revocation, got %v", err)
+	}
+}
+
+func TestEULAVersioningAndCompareDiff(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubUserRepo()
+	// Simulate upgrading active EULA from 1.0.0 -> 1.1.0
+	v1 := repo.eulaDocs["1.0.0"]
+	v1.IsActive = false
+	repo.eulaDocs["1.0.0"] = v1
+	repo.eulaDocs["1.1.0"] = domain.EULADocument{
+		Version:  "1.1.0",
+		Title:    "crochetee End-User License Agreement (EULA)",
+		Content:  v1.Content + "\n\n8. EXPORT\nYou may export your patterns as JSON anytime.",
+		IsActive: true,
+	}
+
+	uc := NewAccountUsecase(repo, repo, &stubEmailSender{}, stubHasher{}, nil, repo)
+	active, err := uc.GetActiveEULA(ctx)
+	if err != nil || active.Version != "1.1.0" {
+		t.Fatalf("expected active EULA 1.1.0, got %+v (err=%v)", active, err)
+	}
+
+	cmp, err := uc.CompareEULA(ctx, "1.0.0", "")
+	if err != nil {
+		t.Fatalf("CompareEULA failed: %v", err)
+	}
+	if cmp.FromVersion != "1.0.0" || cmp.ToVersion != "1.1.0" {
+		t.Fatalf("unexpected versions in comparison: %+v", cmp)
+	}
+
+	var addedLines int
+	for _, line := range cmp.Changes {
+		if line.Type == "added" {
+			addedLines++
+		}
+	}
+	if addedLines == 0 {
+		t.Fatal("expected added diff lines between 1.0.0 and 1.1.0")
 	}
 }

@@ -20,6 +20,7 @@ const (
 	ErrCodeEmailNotVerified    = "EMAIL_NOT_VERIFIED"
 	ErrCodeNotFound            = "NOT_FOUND"
 	ErrCodeConflict            = "CONFLICT"
+	ErrCodeEULARequired        = "EULA_REQUIRED"
 	ErrCodeRateLimitExceeded   = "RATE_LIMIT_EXCEEDED"
 	ErrCodeInternalServerError = "INTERNAL_SERVER_ERROR"
 	ErrCodeNotImplemented      = "NOT_IMPLEMENTED"

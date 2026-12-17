@@ -24,11 +24,40 @@ type UserModel struct {
 	PasswordHash    string     `gorm:"column:password_hash;not null"`
 	EmailVerified   bool       `gorm:"column:email_verified;not null;default:false"`
 	EmailVerifiedAt *time.Time `gorm:"column:email_verified_at"`
+	EULAVersion     *string    `gorm:"column:eula_version"`
+	EULAAcceptedAt  *time.Time `gorm:"column:eula_accepted_at"`
 	audit.Columns
 }
 
 func (UserModel) TableName() string {
 	return "users"
+}
+
+type UserEULAAcceptanceModel struct {
+	ID          uuid.UUID `gorm:"type:uuid;default:uuidv7();primaryKey;column:id"`
+	UserID      uuid.UUID `gorm:"type:uuid;column:user_id;not null"`
+	EULAVersion string    `gorm:"column:eula_version;not null"`
+	AcceptedAt  time.Time `gorm:"column:accepted_at;not null"`
+	IPAddress   string    `gorm:"column:ip_address;not null"`
+	UserAgent   string    `gorm:"column:user_agent;not null"`
+}
+
+func (UserEULAAcceptanceModel) TableName() string {
+	return "user_eula_acceptances"
+}
+
+type EULADocumentModel struct {
+	Version       string    `gorm:"column:version;primaryKey"`
+	Title         string    `gorm:"column:title;not null"`
+	EffectiveDate string    `gorm:"column:effective_date;not null"`
+	Content       string    `gorm:"column:content;not null"`
+	ContentSHA256 string    `gorm:"column:content_sha256;not null"`
+	IsActive      bool      `gorm:"column:is_active;not null;default:false"`
+	CreatedAt     time.Time `gorm:"column:created_at;not null"`
+}
+
+func (EULADocumentModel) TableName() string {
+	return "eula_documents"
 }
 
 type UserTokenModel struct {
@@ -122,6 +151,11 @@ func (r *PostgresUserRepository) Create(ctx context.Context, user *domain.User) 
 		e := strings.ToLower(strings.TrimSpace(user.Email))
 		emailPtr = &e
 	}
+	var eulaPtr *string
+	if strings.TrimSpace(user.EULAVersion) != "" {
+		v := strings.TrimSpace(user.EULAVersion)
+		eulaPtr = &v
+	}
 	model := UserModel{
 		ID:              user.ID,
 		Username:        user.Username,
@@ -129,6 +163,8 @@ func (r *PostgresUserRepository) Create(ctx context.Context, user *domain.User) 
 		PasswordHash:    user.PasswordHash,
 		EmailVerified:   user.EmailVerified,
 		EmailVerifiedAt: user.EmailVerifiedAt,
+		EULAVersion:     eulaPtr,
+		EULAAcceptedAt:  user.EULAAcceptedAt,
 	}
 	if model.ID == uuid.Nil {
 		model.ID = uuid.New()
@@ -295,10 +331,102 @@ func (r *PostgresUserRepository) IsJTIRevoked(ctx context.Context, jti uuid.UUID
 	return count > 0, err
 }
 
+func (r *PostgresUserRepository) GetActiveEULA(ctx context.Context) (*domain.EULADocument, error) {
+	var m EULADocumentModel
+	err := r.db.WithContext(ctx).
+		Where("is_active = ?", true).
+		Order("created_at DESC").
+		First(&m).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, domain.ErrEULANotFound
+		}
+		return nil, err
+	}
+	return toDomainEULA(m), nil
+}
+
+func (r *PostgresUserRepository) GetEULAByVersion(ctx context.Context, version string) (*domain.EULADocument, error) {
+	var m EULADocumentModel
+	err := r.db.WithContext(ctx).
+		Where("version = ?", version).
+		First(&m).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, domain.ErrEULANotFound
+		}
+		return nil, err
+	}
+	return toDomainEULA(m), nil
+}
+
+func (r *PostgresUserRepository) ListEULAVersions(ctx context.Context) ([]domain.EULADocument, error) {
+	var models []EULADocumentModel
+	if err := r.db.WithContext(ctx).
+		Order("created_at DESC").
+		Find(&models).Error; err != nil {
+		return nil, err
+	}
+	out := make([]domain.EULADocument, 0, len(models))
+	for _, m := range models {
+		out = append(out, *toDomainEULA(m))
+	}
+	return out, nil
+}
+
+func toDomainEULA(m EULADocumentModel) *domain.EULADocument {
+	return &domain.EULADocument{
+		Version:       m.Version,
+		Title:         m.Title,
+		EffectiveDate: m.EffectiveDate,
+		Content:       m.Content,
+		ContentSHA256: m.ContentSHA256,
+		IsActive:      m.IsActive,
+		CreatedAt:     m.CreatedAt,
+	}
+}
+
+func (r *PostgresUserRepository) RecordEULAAcceptance(ctx context.Context, acceptance *domain.UserEULAAcceptance) error {
+	if acceptance.ID == uuid.Nil {
+		acceptance.ID = uuid.New()
+	}
+	model := UserEULAAcceptanceModel{
+		ID:          acceptance.ID,
+		UserID:      acceptance.UserID,
+		EULAVersion: acceptance.EULAVersion,
+		AcceptedAt:  acceptance.AcceptedAt,
+		IPAddress:   acceptance.IPAddress,
+		UserAgent:   acceptance.UserAgent,
+	}
+	return r.db.WithContext(ctx).Create(&model).Error
+}
+
+func (r *PostgresUserRepository) UpdateUserEULA(ctx context.Context, userID uuid.UUID, version string, acceptedAt time.Time) error {
+	res := r.db.WithContext(ctx).
+		Model(&UserModel{}).
+		Where("id = ?", userID).
+		Updates(map[string]any{
+			"eula_version":     version,
+			"eula_accepted_at": acceptedAt,
+			"updated_at":       acceptedAt,
+		})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return domain.ErrNotFound
+	}
+	return nil
+}
+
 func toDomainUser(model UserModel) *domain.User {
 	email := ""
 	if model.Email != nil {
 		email = *model.Email
+	}
+	eulaVersion := ""
+	if model.EULAVersion != nil {
+		eulaVersion = *model.EULAVersion
 	}
 	return &domain.User{
 		ID:              model.ID,
@@ -307,6 +435,8 @@ func toDomainUser(model UserModel) *domain.User {
 		PasswordHash:    model.PasswordHash,
 		EmailVerified:   model.EmailVerified,
 		EmailVerifiedAt: model.EmailVerifiedAt,
+		EULAVersion:     eulaVersion,
+		EULAAcceptedAt:  model.EULAAcceptedAt,
 		Fields:          audit.ToFields(model.Columns),
 	}
 }

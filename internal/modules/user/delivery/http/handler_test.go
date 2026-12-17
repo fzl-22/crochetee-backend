@@ -23,18 +23,22 @@ import (
 )
 
 type memUserRepo struct {
-	users         map[string]domain.User
-	tokens        map[string]domain.UserToken
-	refreshTokens map[string]domain.RefreshToken
-	revokedJTIs   map[uuid.UUID]bool
+	users           map[string]domain.User
+	tokens          map[string]domain.UserToken
+	refreshTokens   map[string]domain.RefreshToken
+	revokedJTIs     map[uuid.UUID]bool
+	eulaAcceptances []domain.UserEULAAcceptance
+	eulaDocs        map[string]domain.EULADocument
 }
 
 func newMemUserRepo() *memUserRepo {
+	v1 := domain.GetCurrentEULA()
 	return &memUserRepo{
 		users:         make(map[string]domain.User),
 		tokens:        make(map[string]domain.UserToken),
 		refreshTokens: make(map[string]domain.RefreshToken),
 		revokedJTIs:   make(map[uuid.UUID]bool),
+		eulaDocs:      map[string]domain.EULADocument{v1.Version: v1},
 	}
 }
 
@@ -163,6 +167,49 @@ func (m *memUserRepo) IsJTIRevoked(_ context.Context, jti uuid.UUID) (bool, erro
 	return m.revokedJTIs[jti], nil
 }
 
+func (m *memUserRepo) GetActiveEULA(_ context.Context) (*domain.EULADocument, error) {
+	for _, d := range m.eulaDocs {
+		if d.IsActive {
+			c := d
+			return &c, nil
+		}
+	}
+	return nil, domain.ErrEULANotFound
+}
+
+func (m *memUserRepo) GetEULAByVersion(_ context.Context, version string) (*domain.EULADocument, error) {
+	d, ok := m.eulaDocs[version]
+	if !ok {
+		return nil, domain.ErrEULANotFound
+	}
+	return &d, nil
+}
+
+func (m *memUserRepo) ListEULAVersions(_ context.Context) ([]domain.EULADocument, error) {
+	out := make([]domain.EULADocument, 0, len(m.eulaDocs))
+	for _, d := range m.eulaDocs {
+		out = append(out, d)
+	}
+	return out, nil
+}
+
+func (m *memUserRepo) RecordEULAAcceptance(_ context.Context, acceptance *domain.UserEULAAcceptance) error {
+	m.eulaAcceptances = append(m.eulaAcceptances, *acceptance)
+	return nil
+}
+
+func (m *memUserRepo) UpdateUserEULA(_ context.Context, userID uuid.UUID, version string, acceptedAt time.Time) error {
+	for k, u := range m.users {
+		if u.ID == userID {
+			u.EULAVersion = version
+			u.EULAAcceptedAt = &acceptedAt
+			m.users[k] = u
+			return nil
+		}
+	}
+	return domain.ErrNotFound
+}
+
 type memEmailSender struct {
 	verifyToken string
 	resetToken  string
@@ -233,10 +280,40 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	userMod.RegisterRoutes(app)
 	crochetMod.RegisterRoutes(app)
 
-	// 1. Register
-	regReq := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(`{"username":"bunny","email":"bunny@yarn.shop","password":"password123"}`))
+	// 0. GET /api/eula, /api/eula/versions, and /api/eula/compare
+	eulaResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/eula", nil))
+	if err != nil || eulaResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/eula status=%v err=%v", eulaResp.StatusCode, err)
+	}
+	versionsResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/eula/versions", nil))
+	if err != nil || versionsResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/eula/versions status=%v err=%v", versionsResp.StatusCode, err)
+	}
+	cmpResp, err := app.Test(httptest.NewRequest(http.MethodGet, "/api/eula/compare?from=1.0.0&to=1.0.0", nil))
+	if err != nil || cmpResp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /api/eula/compare status=%v err=%v", cmpResp.StatusCode, err)
+	}
+
+	// 1a. Register without accepting EULA -> 400 EULA_REQUIRED
+	badRegReq := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(`{"username":"bunny","email":"bunny@yarn.shop","password":"password123","eulaAccepted":false}`))
+	badRegReq.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(badRegReq)
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 when eulaAccepted=false, got %d (err=%v)", resp.StatusCode, err)
+	}
+	var eulaErrEnv struct {
+		Status    bool   `json:"status"`
+		ErrorCode string `json:"error_code"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&eulaErrEnv)
+	if eulaErrEnv.Status || eulaErrEnv.ErrorCode != "EULA_REQUIRED" {
+		t.Fatalf("expected EULA_REQUIRED error_code, got %+v", eulaErrEnv)
+	}
+
+	// 1b. Register with EULA accepted
+	regReq := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(`{"username":"bunny","email":"bunny@yarn.shop","password":"password123","eulaAccepted":true,"eulaVersion":"`+domain.CurrentEULAVersion+`"}`))
 	regReq.Header.Set("Content-Type", "application/json")
-	resp, err := app.Test(regReq)
+	resp, err = app.Test(regReq)
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("POST /api/register status=%v err=%v", resp.StatusCode, err)
 	}

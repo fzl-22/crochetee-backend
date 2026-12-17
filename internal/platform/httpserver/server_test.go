@@ -24,6 +24,7 @@ import (
 	"crochetee/backend/internal/modules/system"
 	usermodule "crochetee/backend/internal/modules/user"
 	userdomain "crochetee/backend/internal/modules/user/domain"
+	userusecase "crochetee/backend/internal/modules/user/usecase"
 	"crochetee/backend/internal/platform/httpserver"
 	"crochetee/backend/internal/platform/security"
 )
@@ -41,8 +42,25 @@ func (f *fakeAccountUC) Authenticate(_ context.Context, username, password strin
 	return nil, userdomain.ErrUnauthorized
 }
 
-func (f *fakeAccountUC) Register(context.Context, string, string, string) (*userdomain.User, error) {
+func (f *fakeAccountUC) Register(context.Context, userusecase.RegisterInput) (*userdomain.User, error) {
 	return nil, nil
+}
+func (f *fakeAccountUC) AcceptEULA(_ context.Context, id uuid.UUID, version, _, _ string) (*userdomain.User, error) {
+	return &userdomain.User{ID: id, Username: "frodo", EmailVerified: true, EULAVersion: version}, nil
+}
+func (f *fakeAccountUC) GetActiveEULA(context.Context) (*userdomain.EULADocument, error) {
+	d := userdomain.GetCurrentEULA()
+	return &d, nil
+}
+func (f *fakeAccountUC) ListEULAVersions(context.Context) ([]userdomain.EULADocument, error) {
+	return []userdomain.EULADocument{userdomain.GetCurrentEULA()}, nil
+}
+func (f *fakeAccountUC) CompareEULA(_ context.Context, from, to string) (*userdomain.EULAComparison, error) {
+	d := userdomain.GetCurrentEULA()
+	cmp := userdomain.ComputeEULADiff(d, d)
+	cmp.FromVersion = from
+	cmp.ToVersion = to
+	return &cmp, nil
 }
 func (f *fakeAccountUC) VerifyEmail(context.Context, string) error         { return nil }
 func (f *fakeAccountUC) ResendVerification(context.Context, string) error  { return nil }
