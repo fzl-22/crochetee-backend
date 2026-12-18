@@ -19,11 +19,12 @@ type CookieConfig struct {
 }
 
 type Handler struct {
-	authUsecase         usecase.AuthUsecase
-	accountUsecase      usecase.AccountUsecase
-	authMiddleware      fiber.Handler
-	rateLimitMiddleware fiber.Handler
-	cookieCfg           CookieConfig
+	authUsecase             usecase.AuthUsecase
+	accountUsecase          usecase.AccountUsecase
+	authMiddleware          fiber.Handler
+	rateLimitMiddleware     fiber.Handler
+	readRateLimitMiddleware fiber.Handler
+	cookieCfg               CookieConfig
 }
 
 func NewHandler(
@@ -46,20 +47,25 @@ func NewHandlerWithCookieConfig(
 	if len(rateLimitMiddleware) > 0 && rateLimitMiddleware[0] != nil {
 		rlMW = rateLimitMiddleware[0]
 	}
+	readRLMW := rlMW
+	if len(rateLimitMiddleware) > 1 && rateLimitMiddleware[1] != nil {
+		readRLMW = rateLimitMiddleware[1]
+	}
 	return &Handler{
-		authUsecase:         authUsecase,
-		accountUsecase:      accountUsecase,
-		authMiddleware:      authMiddleware,
-		rateLimitMiddleware: rlMW,
-		cookieCfg:           cookieCfg,
+		authUsecase:             authUsecase,
+		accountUsecase:          accountUsecase,
+		authMiddleware:          authMiddleware,
+		rateLimitMiddleware:     rlMW,
+		readRateLimitMiddleware: readRLMW,
+		cookieCfg:               cookieCfg,
 	}
 }
 
 func (h *Handler) RegisterRoutes(app *fiber.App) {
-	// Public EULA document & version comparison endpoints
-	app.Get("/api/eula", h.GetEULA)
-	app.Get("/api/eula/versions", h.ListEULAVersions)
-	app.Get("/api/eula/compare", h.CompareEULA)
+	// Public EULA document & version comparison endpoints: rate-limited per client IP
+	app.Get("/api/eula", h.readRateLimitMiddleware, h.GetEULA)
+	app.Get("/api/eula/versions", h.readRateLimitMiddleware, h.ListEULAVersions)
+	app.Get("/api/eula/compare", h.readRateLimitMiddleware, h.CompareEULA)
 
 	// Unauthenticated endpoints: rate-limited per client IP
 	app.Post("/api/login", h.rateLimitMiddleware, h.Login)
@@ -166,6 +172,15 @@ func (h *Handler) Login(c fiber.Ctx) error {
 
 	user, err := h.authUsecase.Authenticate(c.Context(), username, password)
 	if err != nil {
+		if errors.Is(err, domain.ErrTooManyAttempts) {
+			return middleware.HTTPErrorWithCode(
+				c,
+				fiber.StatusTooManyRequests,
+				middleware.ErrCodeRateLimitExceeded,
+				err,
+				nil,
+			)
+		}
 		if errors.Is(err, domain.ErrUnauthorized) {
 			return middleware.HTTPErrorWithCode(
 				c,

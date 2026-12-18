@@ -316,7 +316,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	}
 
 	// 1b. Register with EULA accepted
-	regReq := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(`{"username":"bunny","email":"bunny@yarn.shop","password":"password123","eulaAccepted":true,"eulaVersion":"`+domain.CurrentEULAVersion+`"}`))
+	regReq := httptest.NewRequest(http.MethodPost, "/api/register", strings.NewReader(`{"username":"bunny","email":"bunny@yarn.shop","password":"Password123!","eulaAccepted":true,"eulaVersion":"`+domain.CurrentEULAVersion+`"}`))
 	regReq.Header.Set("Content-Type", "application/json")
 	resp, err = app.Test(regReq)
 	if err != nil || resp.StatusCode != http.StatusCreated {
@@ -324,7 +324,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	}
 
 	// 2. Login succeeds while unverified, returning limitedAccess=true + HttpOnly SameSite=Strict cookies (no tokens in JSON)
-	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny@yarn.shop","password":"password123"}`))
+	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny@yarn.shop","password":"Password123!"}`))
 	loginReq.Header.Set("Content-Type", "application/json")
 	resp, err = app.Test(loginReq)
 	if err != nil || resp.StatusCode != http.StatusOK {
@@ -432,7 +432,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected 200 on /api/forgot-password, got %d", resp.StatusCode)
 	}
 
-	resetReq := httptest.NewRequest(http.MethodPost, "/api/reset-password", strings.NewReader(`{"token":"`+mailer.resetToken+`","newPassword":"newpassword999"}`))
+	resetReq := httptest.NewRequest(http.MethodPost, "/api/reset-password", strings.NewReader(`{"token":"`+mailer.resetToken+`","newPassword":"Newpassword999!"}`))
 	resetReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(resetReq)
 	if resp.StatusCode != http.StatusOK {
@@ -440,7 +440,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	}
 
 	// 8. Login succeeds with new password and issues HttpOnly SameSite=Strict cookies
-	loginNewReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny","password":"newpassword999"}`))
+	loginNewReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny","password":"Newpassword999!"}`))
 	loginNewReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(loginNewReq)
 	if resp.StatusCode != http.StatusOK {
@@ -466,7 +466,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected 200 on /api/me with HttpOnly cookie, got %d", resp.StatusCode)
 	}
 
-	badPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"wrongpass","newPassword":"changedpass123"}`))
+	badPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"wrongpass","newPassword":"Changedpass123!"}`))
 	badPwdReq.AddCookie(accessCookie)
 	badPwdReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(badPwdReq)
@@ -474,7 +474,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected 400 for wrong currentPassword on /api/change-password, got %d", resp.StatusCode)
 	}
 
-	goodPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"newpassword999","newPassword":"changedpass123"}`))
+	goodPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"Newpassword999!","newPassword":"Changedpass123!"}`))
 	goodPwdReq.AddCookie(accessCookie)
 	goodPwdReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(goodPwdReq)
@@ -490,7 +490,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected 401 on /api/refresh with revoked token after change-password, got %d", resp.StatusCode)
 	}
 
-	reloginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny","password":"changedpass123"}`))
+	reloginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny","password":"Changedpass123!"}`))
 	reloginReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(reloginReq)
 	if resp.StatusCode != http.StatusOK {
@@ -552,7 +552,8 @@ func TestAuthEndpointsStrictRateLimit(t *testing.T) {
 	userMod.RegisterRoutes(app)
 
 	for i := range 10 {
-		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"nobody","password":"wrong"}`))
+		body := `{"identifier":"nobody-` + string(rune('a'+i)) + `","password":"wrong"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := app.Test(req)
 		if err != nil {
@@ -571,6 +572,47 @@ func TestAuthEndpointsStrictRateLimit(t *testing.T) {
 	}
 	if resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("expected 429 on 11th unauthenticated auth request, got %d", resp.StatusCode)
+	}
+}
+
+func TestEULARoutesRateLimitedAndAccountLockoutHTTP(t *testing.T) {
+	userRepo := newMemUserRepo()
+	mailer := &memEmailSender{}
+	accUC := usecase.NewAccountUsecaseWithJWTSecret(userRepo, userRepo, mailer, memHasher{}, nil, "test-jwt-secret-at-least-32-characters", userRepo)
+	// High IP rate limit so we specifically verify per-account lockout at 5th attempt & EULA rate-limit headers
+	userMod := usermodule.NewModuleFromAccountUsecase(accUC, middleware.NewRateLimiter(middleware.RateLimitConfig{
+		AuthenticatedLimit:   120,
+		UnauthenticatedLimit: 50,
+		Window:               time.Minute,
+	}))
+
+	app := fiber.New()
+	userMod.RegisterRoutes(app)
+
+	for _, path := range []string{"/api/eula", "/api/eula/versions", "/api/eula/compare?from=" + domain.CurrentEULAVersion} {
+		resp, err := app.Test(httptest.NewRequest(http.MethodGet, path, nil))
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status=%v err=%v", path, resp.StatusCode, err)
+		}
+		if resp.Header.Get("X-RateLimit-Limit") == "" {
+			t.Fatalf("expected X-RateLimit-Limit header on %s", path)
+		}
+	}
+
+	// 4 failed login attempts return 401; 5th triggers per-account lockout -> 429
+	for i := range 4 {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"target@yarn.shop","password":"Wrong1!pass"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, _ := app.Test(req)
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i+1, resp.StatusCode)
+		}
+	}
+	req5 := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"target@yarn.shop","password":"Wrong1!pass"}`))
+	req5.Header.Set("Content-Type", "application/json")
+	resp5, _ := app.Test(req5)
+	if resp5.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 5th failed login attempt for account, got %d", resp5.StatusCode)
 	}
 }
 

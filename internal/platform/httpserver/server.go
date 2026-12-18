@@ -27,6 +27,7 @@ type ServerConfig struct {
 	TrustProxy     bool
 	ProxyHeader    string
 	TrustedProxies []string
+	EnableHSTS     bool
 }
 
 type Server struct {
@@ -75,6 +76,7 @@ func New(cfg ServerConfig) *Server {
 	app.Use(middleware.OTel())
 	app.Use(middleware.RequestID())
 	app.Use(middleware.RequestLogger(cfg.Logger))
+	app.Use(middleware.SecurityHeaders(cfg.EnableHSTS))
 	app.Use(middleware.OriginCSRFGuard(allowedOrigins))
 
 	for _, mod := range cfg.Modules {

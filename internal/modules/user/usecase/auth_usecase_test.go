@@ -300,7 +300,7 @@ func TestAccountLifecycle(t *testing.T) {
 	user, err := uc.Register(ctx, RegisterInput{
 		Username:     "mochi",
 		Email:        "mochi@yarn.shop",
-		Password:     "supersecret",
+		Password:     "Supersecret1!",
 		EULAAccepted: true,
 		EULAVersion:  domain.CurrentEULAVersion,
 		IPAddress:    "127.0.0.1",
@@ -323,7 +323,7 @@ func TestAccountLifecycle(t *testing.T) {
 	if err := uc.VerifyEmail(ctx, mailer.lastVerifyToken); err != nil {
 		t.Fatalf("verify email failed: %v", err)
 	}
-	verifiedUser, err := uc.Authenticate(ctx, "mochi@yarn.shop", "supersecret")
+	verifiedUser, err := uc.Authenticate(ctx, "mochi@yarn.shop", "Supersecret1!")
 	if err != nil || !verifiedUser.EmailVerified {
 		t.Fatalf("expected verified user after VerifyEmail, got verified=%v err=%v", verifiedUser.EmailVerified, err)
 	}
@@ -345,7 +345,7 @@ func TestAccountLifecycle(t *testing.T) {
 	if mailer.lastResetToken == "" {
 		t.Fatal("expected reset token to be sent")
 	}
-	if err := uc.ResetPassword(ctx, mailer.lastResetToken, "newpassword123"); err != nil {
+	if err := uc.ResetPassword(ctx, mailer.lastResetToken, "Newpassword123!"); err != nil {
 		t.Fatalf("reset password failed: %v", err)
 	}
 
@@ -355,10 +355,10 @@ func TestAccountLifecycle(t *testing.T) {
 	}
 
 	// Old password fails, new password succeeds
-	if _, err := uc.Authenticate(ctx, "mochi", "supersecret"); !errors.Is(err, domain.ErrUnauthorized) {
+	if _, err := uc.Authenticate(ctx, "mochi", "Supersecret1!"); !errors.Is(err, domain.ErrUnauthorized) {
 		t.Fatalf("expected old password to fail, got %v", err)
 	}
-	if _, err := uc.Authenticate(ctx, "mochi", "newpassword123"); err != nil {
+	if _, err := uc.Authenticate(ctx, "mochi", "Newpassword123!"); err != nil {
 		t.Fatalf("expected new password to succeed, got %v", err)
 	}
 }
@@ -372,7 +372,7 @@ func TestRefreshTokenRotationAndJTIRevocation(t *testing.T) {
 	user, err := uc.Register(ctx, RegisterInput{
 		Username:     "teddy",
 		Email:        "teddy@yarn.shop",
-		Password:     "password123",
+		Password:     "Password123!",
 		EULAAccepted: true,
 		EULAVersion:  domain.CurrentEULAVersion,
 	})
@@ -471,7 +471,7 @@ func TestChangePassword(t *testing.T) {
 	user, err := uc.Register(ctx, RegisterInput{
 		Username:     "stitcher",
 		Email:        "stitcher@yarn.shop",
-		Password:     "initialPass1",
+		Password:     "InitialPass1!",
 		EULAAccepted: true,
 		EULAVersion:  domain.CurrentEULAVersion,
 	})
@@ -479,13 +479,13 @@ func TestChangePassword(t *testing.T) {
 		t.Fatalf("register failed: %v", err)
 	}
 
-	if err := uc.ChangePassword(ctx, user.ID, "wrongPass", "updatedPass2"); err == nil {
+	if err := uc.ChangePassword(ctx, user.ID, "wrongPass", "UpdatedPass2!"); err == nil {
 		t.Fatal("expected error for incorrect current password")
 	}
-	if err := uc.ChangePassword(ctx, user.ID, "initialPass1", "short"); err == nil {
+	if err := uc.ChangePassword(ctx, user.ID, "InitialPass1!", "short"); err == nil {
 		t.Fatal("expected error for short new password")
 	}
-	if err := uc.ChangePassword(ctx, user.ID, "initialPass1", "initialPass1"); err == nil {
+	if err := uc.ChangePassword(ctx, user.ID, "InitialPass1!", "InitialPass1!"); err == nil {
 		t.Fatal("expected error when new password matches current password")
 	}
 
@@ -494,7 +494,7 @@ func TestChangePassword(t *testing.T) {
 		t.Fatalf("IssueTokenPair before password change failed: %v", err)
 	}
 
-	if err := uc.ChangePassword(ctx, user.ID, "initialPass1", "updatedPass2"); err != nil {
+	if err := uc.ChangePassword(ctx, user.ID, "InitialPass1!", "UpdatedPass2!"); err != nil {
 		t.Fatalf("ChangePassword failed: %v", err)
 	}
 
@@ -502,10 +502,79 @@ func TestChangePassword(t *testing.T) {
 		t.Fatalf("expected existing refresh token to be revoked after ChangePassword, got %v", err)
 	}
 
-	if _, err := uc.Authenticate(ctx, "stitcher", "initialPass1"); !errors.Is(err, domain.ErrUnauthorized) {
+	if _, err := uc.Authenticate(ctx, "stitcher", "InitialPass1!"); !errors.Is(err, domain.ErrUnauthorized) {
 		t.Fatalf("expected old password to fail after change, got %v", err)
 	}
-	if _, err := uc.Authenticate(ctx, "stitcher", "updatedPass2"); err != nil {
+	if _, err := uc.Authenticate(ctx, "stitcher", "UpdatedPass2!"); err != nil {
 		t.Fatalf("expected new password to succeed after change, got %v", err)
+	}
+}
+
+func TestPasswordPolicyValidation(t *testing.T) {
+	tooLong73Bytes := strings.Repeat("a", 70) + "1!a" // 73 bytes
+	cases := []struct {
+		name     string
+		password string
+		wantErr  bool
+	}{
+		{"too short", "Aa1!", true},
+		{"missing number", "Abcdefg!", true},
+		{"missing symbol", "Abcdefg1", true},
+		{"missing letter", "12345678!", true},
+		{"over 72 bytes", tooLong73Bytes, true},
+		{"exact 72 bytes valid", strings.Repeat("a", 70) + "1!", false},
+		{"standard valid", "YarnCraft99!", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidatePassword(tc.password)
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %q, got nil", tc.name)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("expected nil error for %q, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestPerAccountLoginLockout(t *testing.T) {
+	ctx := context.Background()
+	repo := newStubUserRepo()
+	uc := NewAccountUsecaseWithJWTSecret(repo, repo, &stubEmailSender{}, stubHasher{}, nil, "test-jwt-secret-at-least-32-characters", repo)
+
+	if _, err := uc.Register(ctx, RegisterInput{
+		Username:     "koala",
+		Email:        "koala@yarn.shop",
+		Password:     "KoalaYarn9!",
+		EULAAccepted: true,
+		EULAVersion:  domain.CurrentEULAVersion,
+	}); err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+
+	// First 4 bad attempts return ErrUnauthorized
+	for i := range 4 {
+		if _, err := uc.Authenticate(ctx, "koala", "WrongPass1!"); !errors.Is(err, domain.ErrUnauthorized) {
+			t.Fatalf("attempt %d expected ErrUnauthorized, got %v", i+1, err)
+		}
+	}
+
+	// 5th bad attempt locks account and subsequent attempts (even via email or right password) return ErrTooManyAttempts
+	if _, err := uc.Authenticate(ctx, "koala", "WrongPass1!"); !errors.Is(err, domain.ErrTooManyAttempts) {
+		t.Fatalf("5th attempt expected ErrTooManyAttempts, got %v", err)
+	}
+	if _, err := uc.Authenticate(ctx, "koala@yarn.shop", "KoalaYarn9!"); !errors.Is(err, domain.ErrTooManyAttempts) {
+		t.Fatalf("email attempt during lockout expected ErrTooManyAttempts, got %v", err)
+	}
+
+	// Unknown identifiers also lock consistently without user enumeration
+	for i := range 4 {
+		if _, err := uc.Authenticate(ctx, "ghost@yarn.shop", "WrongPass1!"); !errors.Is(err, domain.ErrUnauthorized) {
+			t.Fatalf("unknown attempt %d expected ErrUnauthorized, got %v", i+1, err)
+		}
+	}
+	if _, err := uc.Authenticate(ctx, "ghost@yarn.shop", "WrongPass1!"); !errors.Is(err, domain.ErrTooManyAttempts) {
+		t.Fatalf("unknown 5th attempt expected ErrTooManyAttempts, got %v", err)
 	}
 }

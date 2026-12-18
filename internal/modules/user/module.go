@@ -113,7 +113,7 @@ func newModuleWithOptions(uc usecase.AccountUsecase, cookieCfg userhttp.CookieCo
 		AuthMiddleware:            authMW,
 		RequireVerifiedMiddleware: verifiedMW,
 		RateLimiter:               limiter,
-		handler:                   userhttp.NewHandlerWithCookieConfig(authMW, uc, uc, cookieCfg, authLimiter.Middleware()),
+		handler:                   userhttp.NewHandlerWithCookieConfig(authMW, uc, uc, cookieCfg, authLimiter.Middleware(), limiter.Middleware()),
 	}
 }
 

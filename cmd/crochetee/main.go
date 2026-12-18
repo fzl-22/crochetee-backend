@@ -152,6 +152,7 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		TrustProxy:     cfg.TrustProxy,
 		ProxyHeader:    cfg.ProxyHeader,
 		TrustedProxies: cfg.EffectiveTrustedProxies(),
+		EnableHSTS:     cfg.Env == "production" || cfg.Env == "staging",
 		Modules: []httpserver.RouteRegistrar{
 			systemMod,
 			userMod,

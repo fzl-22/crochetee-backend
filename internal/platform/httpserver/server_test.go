@@ -207,8 +207,9 @@ func TestServerModulesIntegration(t *testing.T) {
 	crochetMod := crochetmodule.NewModuleFromUsecase(crochetUC, userMod.AuthMiddleware, userMod.RequireVerifiedMiddleware)
 
 	srv := httpserver.New(httpserver.ServerConfig{
-		Port:   0,
-		Logger: logger,
+		Port:       0,
+		Logger:     logger,
+		EnableHSTS: true,
 		Modules: []httpserver.RouteRegistrar{
 			probeMod,
 			systemMod,
@@ -222,6 +223,12 @@ func TestServerModulesIntegration(t *testing.T) {
 	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/", nil))
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET / status=%v err=%v", resp.StatusCode, err)
+	}
+	if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("expected X-Content-Type-Options=nosniff, got %q", resp.Header.Get("X-Content-Type-Options"))
+	}
+	if resp.Header.Get("Strict-Transport-Security") == "" {
+		t.Error("expected Strict-Transport-Security header when EnableHSTS=true")
 	}
 	if !probeMod.sawTxnOnIndex.Load() {
 		t.Error("expected New Relic transaction on GET /")

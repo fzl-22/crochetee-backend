@@ -11,6 +11,8 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -72,6 +74,7 @@ type authUsecase struct {
 	hasher          domain.PasswordHasher
 	jwtManager      *security.JWTManager
 	refreshTokenTTL time.Duration
+	loginGuard      *loginAttemptGuard
 	logger          *slog.Logger
 }
 
@@ -82,9 +85,10 @@ func NewAuthUsecase(
 	logger *slog.Logger,
 ) AuthUsecase {
 	return &authUsecase{
-		userRepo: userRepo,
-		hasher:   hasher,
-		logger:   logger,
+		userRepo:   userRepo,
+		hasher:     hasher,
+		loginGuard: newLoginAttemptGuard(DefaultMaxFailedLoginAttempts, DefaultLoginLockoutWindow, DefaultLoginLockoutDuration, nil),
+		logger:     logger,
 	}
 }
 
@@ -125,14 +129,73 @@ func NewAccountUsecaseWithJWTSecret(
 		hasher:          hasher,
 		jwtManager:      security.NewJWTManager(jwtSecret, 15*time.Minute),
 		refreshTokenTTL: 7 * 24 * time.Hour,
+		loginGuard:      newLoginAttemptGuard(DefaultMaxFailedLoginAttempts, DefaultLoginLockoutWindow, DefaultLoginLockoutDuration, nil),
 		logger:          logger,
 	}
+}
+
+const (
+	MinPasswordChars = 8
+	MaxPasswordBytes = 72
+)
+
+// ValidatePassword enforces >= 8 characters, <= 72 UTF-8 bytes (bcrypt limit),
+// no control characters, and at least one letter, number, and special character.
+func ValidatePassword(password string) error {
+	if utf8.RuneCountInString(password) < MinPasswordChars {
+		return errors.New("password must be at least 8 characters")
+	}
+	if len(password) > MaxPasswordBytes {
+		return errors.New("password exceeds maximum allowed length")
+	}
+	var hasLetter, hasDigit, hasSymbol bool
+	for _, r := range password {
+		if unicode.IsControl(r) {
+			return errors.New("password must not contain control characters")
+		}
+		switch {
+		case unicode.IsLetter(r):
+			hasLetter = true
+		case unicode.IsDigit(r):
+			hasDigit = true
+		case unicode.IsPunct(r) || unicode.IsSymbol(r):
+			hasSymbol = true
+		}
+	}
+	if !hasLetter || !hasDigit || !hasSymbol {
+		return errors.New("password must contain at least one letter, one number, and one special character")
+	}
+	return nil
+}
+
+func loginAttemptKeys(identifier string, user *domain.User) []string {
+	keys := make([]string, 0, 4)
+	if ident := strings.ToLower(strings.TrimSpace(identifier)); ident != "" {
+		keys = append(keys, "ident:"+ident)
+	}
+	if user != nil {
+		if user.ID != uuid.Nil {
+			keys = append(keys, "user:"+user.ID.String())
+		}
+		if u := strings.ToLower(strings.TrimSpace(user.Username)); u != "" {
+			keys = append(keys, "ident:"+u)
+		}
+		if e := strings.ToLower(strings.TrimSpace(user.Email)); e != "" {
+			keys = append(keys, "ident:"+e)
+		}
+	}
+	return keys
 }
 
 func (u *authUsecase) Authenticate(ctx context.Context, usernameOrEmail, password string) (*domain.User, error) {
 	identifier := strings.TrimSpace(usernameOrEmail)
 	if identifier == "" || password == "" {
 		return nil, domain.ErrUnauthorized
+	}
+
+	identKey := "ident:" + strings.ToLower(identifier)
+	if u.loginGuard != nil && u.loginGuard.IsLocked(identKey) {
+		return nil, domain.ErrTooManyAttempts
 	}
 
 	var (
@@ -146,9 +209,17 @@ func (u *authUsecase) Authenticate(ctx context.Context, usernameOrEmail, passwor
 	}
 	if err != nil {
 		if errors.Is(err, domain.ErrNotFound) {
+			if u.loginGuard != nil && u.loginGuard.RecordFailure(identKey) {
+				return nil, domain.ErrTooManyAttempts
+			}
 			return nil, domain.ErrUnauthorized
 		}
 		return nil, fmt.Errorf("failed to fetch user: %w", err)
+	}
+
+	keys := loginAttemptKeys(identifier, user)
+	if u.loginGuard != nil && u.loginGuard.IsLocked(keys...) {
+		return nil, domain.ErrTooManyAttempts
 	}
 
 	ok, err := u.hasher.Compare(ctx, password, user.PasswordHash)
@@ -159,9 +230,15 @@ func (u *authUsecase) Authenticate(ctx context.Context, usernameOrEmail, passwor
 		return nil, fmt.Errorf("Internal Server Error: %w", err)
 	}
 	if !ok {
+		if u.loginGuard != nil && u.loginGuard.RecordFailure(keys...) {
+			return nil, domain.ErrTooManyAttempts
+		}
 		return nil, domain.ErrUnauthorized
 	}
 
+	if u.loginGuard != nil {
+		u.loginGuard.Reset(keys...)
+	}
 	return user, nil
 }
 
@@ -232,8 +309,8 @@ func (u *authUsecase) Register(ctx context.Context, input RegisterInput) (*domai
 	if _, err := mail.ParseAddress(cleanEmail); err != nil {
 		return nil, &BadRequestError{Err: errors.New("invalid email address")}
 	}
-	if len(input.Password) < 8 {
-		return nil, &BadRequestError{Err: errors.New("password must be at least 8 characters")}
+	if err := ValidatePassword(input.Password); err != nil {
+		return nil, &BadRequestError{Err: err}
 	}
 
 	hash, err := u.hasher.Hash(ctx, input.Password)
@@ -385,8 +462,8 @@ func (u *authUsecase) ResetPassword(ctx context.Context, rawToken, newPassword s
 	if u.tokenRepo == nil {
 		return errors.New("token repository not configured")
 	}
-	if len(newPassword) < 8 {
-		return &BadRequestError{Err: errors.New("password must be at least 8 characters")}
+	if err := ValidatePassword(newPassword); err != nil {
+		return &BadRequestError{Err: err}
 	}
 	tokenHash, ok := hashRawToken(rawToken)
 	if !ok {
@@ -421,8 +498,8 @@ func (u *authUsecase) ChangePassword(ctx context.Context, userID uuid.UUID, curr
 	if currentPassword == "" {
 		return &BadRequestError{Err: errors.New("current password is required")}
 	}
-	if len(newPassword) < 8 {
-		return &BadRequestError{Err: errors.New("new password must be at least 8 characters")}
+	if err := ValidatePassword(newPassword); err != nil {
+		return &BadRequestError{Err: err}
 	}
 	if newPassword == currentPassword {
 		return &BadRequestError{Err: errors.New("new password must differ from current password")}

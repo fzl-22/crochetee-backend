@@ -28,6 +28,7 @@ var (
 	ErrEmailNotFound       = errors.New("email not found")
 	ErrEULARequired        = errors.New("you must accept the current EULA to register")
 	ErrEULAVersionMismatch = errors.New("EULA version is outdated; please review and accept the latest EULA")
+	ErrTooManyAttempts     = errors.New("too many failed login attempts; please try again later")
 )
 
 type EULADocument struct {
