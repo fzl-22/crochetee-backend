@@ -318,7 +318,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("POST /api/register status=%v err=%v", resp.StatusCode, err)
 	}
 
-	// 2. Login succeeds while unverified, returning limitedAccess=true + Bearer token
+	// 2. Login succeeds while unverified, returning limitedAccess=true + HttpOnly SameSite=Strict cookies (no tokens in JSON)
 	loginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny@yarn.shop","password":"password123"}`))
 	loginReq.Header.Set("Content-Type", "application/json")
 	resp, err = app.Test(loginReq)
@@ -334,12 +334,14 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	if !loginEnv.Status || loginBody["limitedAccess"] != true {
 		t.Fatalf("expected status=true and limitedAccess=true for unverified user, got %+v", loginEnv)
 	}
-	unverifiedAccess, _ := loginBody["accessToken"].(string)
-	unverifiedRefresh, _ := loginBody["refreshToken"].(string)
-	if unverifiedAccess == "" || unverifiedRefresh == "" {
-		t.Fatalf("expected Bearer accessToken and refreshToken, got %v", loginBody)
+	if _, leaked := loginBody["accessToken"]; leaked {
+		t.Fatalf("accessToken must not be returned in JSON body")
 	}
-	authHeader := "Bearer " + unverifiedAccess
+	if _, leaked := loginBody["refreshToken"]; leaked {
+		t.Fatalf("refreshToken must not be returned in JSON body")
+	}
+	unverifiedAccessCookie := mustCookie(t, resp, "crochetee_access_token")
+	unverifiedRefreshCookie := mustCookie(t, resp, "crochetee_refresh_token")
 
 	// Basic Auth header must be rejected with structured 401 UNAUTHORIZED
 	basicReq := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
@@ -358,9 +360,9 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("unexpected 401 envelope: %+v", unauthEnv)
 	}
 
-	// 3. Unverified user CAN read/list projects (limited feature)
+	// 3. Unverified user CAN read/list projects (limited feature) via HttpOnly cookie
 	listReq := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
-	listReq.Header.Set("Authorization", authHeader)
+	listReq.AddCookie(unverifiedAccessCookie)
 	resp, _ = app.Test(listReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on GET /api/projects for unverified user, got %d", resp.StatusCode)
@@ -369,7 +371,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	// 4. Unverified user CANNOT create projects -> 403 EMAIL_NOT_VERIFIED
 	projBody := `{"name":"Pine Bunny","category":"bunny","hookId":"hook-4.0","yarnWeightId":"worsted","parts":[]}`
 	createReq := httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewBufferString(projBody))
-	createReq.Header.Set("Authorization", authHeader)
+	createReq.AddCookie(unverifiedAccessCookie)
 	createReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(createReq)
 	if resp.StatusCode != http.StatusForbidden {
@@ -385,7 +387,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("unexpected 403 envelope: %+v", forbiddenEnv)
 	}
 
-	// 5. Verify email and refresh session to obtain verified Bearer token
+	// 5. Verify email and refresh session via HttpOnly refresh cookie to obtain verified access cookie
 	verifyReq := httptest.NewRequest(http.MethodPost, "/api/verify-email", strings.NewReader(`{"token":"`+mailer.verifyToken+`"}`))
 	verifyReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(verifyReq)
@@ -393,22 +395,17 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected 200 on /api/verify-email, got %d", resp.StatusCode)
 	}
 
-	refreshAfterVerify := httptest.NewRequest(http.MethodPost, "/api/refresh", strings.NewReader(`{"refreshToken":"`+unverifiedRefresh+`"}`))
-	refreshAfterVerify.Header.Set("Content-Type", "application/json")
+	refreshAfterVerify := httptest.NewRequest(http.MethodPost, "/api/refresh", nil)
+	refreshAfterVerify.AddCookie(unverifiedRefreshCookie)
 	resp, _ = app.Test(refreshAfterVerify)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /api/refresh after verify, got %d", resp.StatusCode)
 	}
-	var verifiedEnv struct {
-		Status bool           `json:"status"`
-		Data   map[string]any `json:"data"`
-	}
-	_ = json.NewDecoder(resp.Body).Decode(&verifiedEnv)
-	verifiedHeader := "Bearer " + verifiedEnv.Data["accessToken"].(string)
+	verifiedAccessCookie := mustCookie(t, resp, "crochetee_access_token")
 
 	// 6. Verified user CAN create projects -> 201 Created
 	createReq2 := httptest.NewRequest(http.MethodPost, "/api/projects", bytes.NewBufferString(projBody))
-	createReq2.Header.Set("Authorization", verifiedHeader)
+	createReq2.AddCookie(verifiedAccessCookie)
 	createReq2.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(createReq2)
 	if resp.StatusCode != http.StatusCreated {
@@ -430,7 +427,7 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected 200 on /api/reset-password, got %d", resp.StatusCode)
 	}
 
-	// 8. Login succeeds with new password and issues accessToken + refreshToken + jti
+	// 8. Login succeeds with new password and issues HttpOnly SameSite=Strict cookies
 	loginNewReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny","password":"newpassword999"}`))
 	loginNewReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(loginNewReq)
@@ -443,22 +440,22 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&tokenEnv)
 	tokenResp := tokenEnv.Data
-	accessTok, _ := tokenResp["accessToken"].(string)
-	refreshTok, _ := tokenResp["refreshToken"].(string)
-	if !tokenEnv.Status || accessTok == "" || refreshTok == "" || tokenResp["jti"] == "" {
-		t.Fatalf("expected accessToken, refreshToken, and jti, got %+v", tokenEnv)
+	if !tokenEnv.Status || tokenResp["tokenType"] != "Cookie" || tokenResp["jti"] == "" {
+		t.Fatalf("expected status=true, tokenType=Cookie, and jti, got %+v", tokenEnv)
 	}
+	accessCookie := mustCookie(t, resp, "crochetee_access_token")
+	refreshCookie := mustCookie(t, resp, "crochetee_refresh_token")
 
-	// 9. Bearer JWT works on /api/me and /api/change-password
+	// 9. HttpOnly access cookie works on /api/me and /api/change-password
 	meReq := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	meReq.Header.Set("Authorization", "Bearer "+accessTok)
+	meReq.AddCookie(accessCookie)
 	resp, _ = app.Test(meReq)
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200 on /api/me with Bearer JWT, got %d", resp.StatusCode)
+		t.Fatalf("expected 200 on /api/me with HttpOnly cookie, got %d", resp.StatusCode)
 	}
 
 	badPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"wrongpass","newPassword":"changedpass123"}`))
-	badPwdReq.Header.Set("Authorization", "Bearer "+accessTok)
+	badPwdReq.AddCookie(accessCookie)
 	badPwdReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(badPwdReq)
 	if resp.StatusCode != http.StatusBadRequest {
@@ -466,16 +463,16 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	}
 
 	goodPwdReq := httptest.NewRequest(http.MethodPost, "/api/change-password", strings.NewReader(`{"currentPassword":"newpassword999","newPassword":"changedpass123"}`))
-	goodPwdReq.Header.Set("Authorization", "Bearer "+accessTok)
+	goodPwdReq.AddCookie(accessCookie)
 	goodPwdReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(goodPwdReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /api/change-password, got %d", resp.StatusCode)
 	}
 
-	// 10. Refresh rotates tokens
-	refReq := httptest.NewRequest(http.MethodPost, "/api/refresh", strings.NewReader(`{"refreshToken":"`+refreshTok+`"}`))
-	refReq.Header.Set("Content-Type", "application/json")
+	// 10. Refresh rotates cookies
+	refReq := httptest.NewRequest(http.MethodPost, "/api/refresh", nil)
+	refReq.AddCookie(refreshCookie)
 	resp, _ = app.Test(refReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /api/refresh, got %d", resp.StatusCode)
@@ -485,23 +482,46 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		Data   map[string]any `json:"data"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&rotatedEnv)
-	rotatedAccess, _ := rotatedEnv.Data["accessToken"].(string)
-	if !rotatedEnv.Status || rotatedAccess == "" || rotatedEnv.Data["jti"] == tokenResp["jti"] {
-		t.Fatalf("expected rotated accessToken and new jti, got %+v", rotatedEnv)
+	rotatedAccessCookie := mustCookie(t, resp, "crochetee_access_token")
+	rotatedRefreshCookie := mustCookie(t, resp, "crochetee_refresh_token")
+	if !rotatedEnv.Status || rotatedEnv.Data["jti"] == tokenResp["jti"] {
+		t.Fatalf("expected new jti on refresh, got %+v", rotatedEnv)
 	}
 
-	// 11. Logout revokes jti so rotatedAccess is immediately rejected
+	// 11. Logout revokes jti, clears cookies, and rejects subsequent /api/me
 	logoutReq := httptest.NewRequest(http.MethodPost, "/api/logout", nil)
-	logoutReq.Header.Set("Authorization", "Bearer "+rotatedAccess)
+	logoutReq.AddCookie(rotatedAccessCookie)
+	logoutReq.AddCookie(rotatedRefreshCookie)
 	resp, _ = app.Test(logoutReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200 on /api/logout, got %d", resp.StatusCode)
 	}
+	clearedAccess := mustCookie(t, resp, "crochetee_access_token")
+	if clearedAccess.MaxAge >= 0 || clearedAccess.Value != "" {
+		t.Fatalf("expected cleared access cookie on logout, got %+v", clearedAccess)
+	}
 
 	meAfterLogout := httptest.NewRequest(http.MethodGet, "/api/me", nil)
-	meAfterLogout.Header.Set("Authorization", "Bearer "+rotatedAccess)
+	meAfterLogout.AddCookie(rotatedAccessCookie)
 	resp, _ = app.Test(meAfterLogout)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on /api/me after logout jti revocation, got %d", resp.StatusCode)
 	}
+}
+
+func mustCookie(t *testing.T, resp *http.Response, name string) *http.Cookie {
+	t.Helper()
+	for _, c := range resp.Cookies() {
+		if c.Name == name {
+			if !c.HttpOnly {
+				t.Fatalf("expected cookie %s to be HttpOnly", name)
+			}
+			if c.SameSite != http.SameSiteStrictMode {
+				t.Fatalf("expected cookie %s to have SameSite=Strict, got %v", name, c.SameSite)
+			}
+			return c
+		}
+	}
+	t.Fatalf("cookie %s not found in Set-Cookie headers", name)
+	return nil
 }

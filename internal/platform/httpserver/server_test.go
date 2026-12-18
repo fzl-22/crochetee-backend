@@ -277,20 +277,32 @@ func TestServerModulesIntegration(t *testing.T) {
 		strings.NewReader(`{"identifier":"frodo","password":"ofTheNineFingers"}`),
 	)
 	loginReq.Header.Set("Content-Type", "application/json")
+	loginReq.Header.Set("Origin", "https://crochetee.ahmadfaisal.dev")
 	resp, _ = app.Test(loginReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authenticated /api/login status = %d, want 200", resp.StatusCode)
+	}
+	if resp.Header.Get("Access-Control-Allow-Credentials") != "true" {
+		t.Errorf("expected Access-Control-Allow-Credentials=true, got %q", resp.Header.Get("Access-Control-Allow-Credentials"))
 	}
 	var loginPayload struct {
 		Status bool           `json:"status"`
 		Data   map[string]any `json:"data"`
 	}
 	_ = json.NewDecoder(resp.Body).Decode(&loginPayload)
-	accessToken, _ := loginPayload.Data["accessToken"].(string)
-	if !loginPayload.Status || accessToken == "" {
-		t.Fatalf("expected status=true and accessToken from /api/login, got %+v", loginPayload)
+	if !loginPayload.Status || loginPayload.Data["tokenType"] != "Cookie" {
+		t.Fatalf("expected status=true and tokenType=Cookie from /api/login, got %+v", loginPayload)
 	}
-	authHeader := "Bearer " + accessToken
+	var accessCookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == "crochetee_access_token" {
+			accessCookie = c
+			break
+		}
+	}
+	if accessCookie == nil || !accessCookie.HttpOnly || accessCookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("expected HttpOnly SameSite=Strict crochetee_access_token cookie, got %+v", accessCookie)
+	}
 
 	// 4. POST /api/projects and GET /api/projects
 	createReq := httptest.NewRequest(
@@ -298,7 +310,7 @@ func TestServerModulesIntegration(t *testing.T) {
 		"/api/projects",
 		strings.NewReader(`{"name":"Pine Bunny","category":"bunny","hookId":"hook-4.0","yarnWeightId":"worsted","parts":[]}`),
 	)
-	createReq.Header.Set("Authorization", authHeader)
+	createReq.AddCookie(accessCookie)
 	createReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(createReq)
 	if resp.StatusCode != http.StatusCreated {
@@ -306,7 +318,7 @@ func TestServerModulesIntegration(t *testing.T) {
 	}
 
 	listReq := httptest.NewRequest(http.MethodGet, "/api/projects", nil)
-	listReq.Header.Set("Authorization", authHeader)
+	listReq.AddCookie(accessCookie)
 	resp, _ = app.Test(listReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET /api/projects status = %d, want 200", resp.StatusCode)
@@ -319,7 +331,7 @@ func TestServerModulesIntegration(t *testing.T) {
 	}
 
 	shutdownReq := httptest.NewRequest(http.MethodPost, "/debug/shutdown", nil)
-	shutdownReq.Header.Set("Authorization", authHeader)
+	shutdownReq.AddCookie(accessCookie)
 	resp, _ = app.Test(shutdownReq)
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("authenticated POST /debug/shutdown status = %d, want 200", resp.StatusCode)

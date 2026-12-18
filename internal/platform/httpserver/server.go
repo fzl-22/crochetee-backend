@@ -20,9 +20,10 @@ type RouteRegistrar interface {
 }
 
 type ServerConfig struct {
-	Port    int
-	Logger  *slog.Logger
-	Modules []RouteRegistrar
+	Port           int
+	Logger         *slog.Logger
+	Modules        []RouteRegistrar
+	AllowedOrigins []string
 }
 
 type Server struct {
@@ -37,10 +38,16 @@ func New(cfg ServerConfig) *Server {
 		ErrorHandler: middleware.GlobalErrorHandler,
 	})
 
+	allowedOrigins := cfg.AllowedOrigins
+	if len(allowedOrigins) == 0 {
+		allowedOrigins = []string{"http://localhost:5173", "https://crochetee.ahmadfaisal.dev"}
+	}
+
 	app.Use(cors.New(cors.Config{
-		AllowOrigins: []string{"*"},
-		AllowHeaders: []string{"Origin", "Content-Type", "Accept", "Authorization"},
-		AllowMethods: []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowOrigins:     allowedOrigins,
+		AllowCredentials: true,
+		AllowHeaders:     []string{"Origin", "Content-Type", "Accept", "Authorization"},
+		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
 	}))
 
 	app.Use(markProbeContext())

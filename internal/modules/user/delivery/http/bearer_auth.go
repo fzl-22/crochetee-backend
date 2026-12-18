@@ -12,8 +12,13 @@ import (
 	"crochetee/backend/internal/platform/httpserver/middleware"
 )
 
-// BearerAuth validates Authorization: Bearer <jwt> tokens (including jti revocation)
-// and applies per-user rate limiting when a RateLimiter is provided.
+// BearerAuth validates access tokens from HttpOnly cookies or Authorization: Bearer <jwt>
+// (including jti revocation) and applies per-user rate limiting when provided.
+const (
+	AccessTokenCookieName  = "crochetee_access_token"
+	RefreshTokenCookieName = "crochetee_refresh_token"
+)
+
 func BearerAuth(accountUC usecase.AccountUsecase, rateLimiters ...*middleware.RateLimiter) fiber.Handler {
 	var limiter *middleware.RateLimiter
 	if len(rateLimiters) > 0 {
@@ -25,7 +30,7 @@ func BearerAuth(accountUC usecase.AccountUsecase, rateLimiters ...*middleware.Ra
 			return middleware.HTTPError(c, fiber.StatusUnauthorized, domain.ErrUnauthorized)
 		}
 
-		bearerToken, ok := parseBearerAuth(c.Get(fiber.HeaderAuthorization))
+		bearerToken, ok := extractAccessToken(c)
 		if !ok {
 			return middleware.HTTPError(c, fiber.StatusUnauthorized, domain.ErrUnauthorized)
 		}
@@ -69,6 +74,16 @@ func RequireVerifiedEmail() fiber.Handler {
 		}
 		return c.Next()
 	}
+}
+
+func extractAccessToken(c fiber.Ctx) (string, bool) {
+	if authHeader := strings.TrimSpace(c.Get(fiber.HeaderAuthorization)); authHeader != "" {
+		return parseBearerAuth(authHeader)
+	}
+	if cookieToken := strings.TrimSpace(c.Cookies(AccessTokenCookieName)); cookieToken != "" {
+		return cookieToken, true
+	}
+	return "", false
 }
 
 func parseBearerAuth(auth string) (string, bool) {

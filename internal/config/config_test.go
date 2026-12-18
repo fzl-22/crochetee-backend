@@ -39,6 +39,9 @@ func clearConfigEnv(t *testing.T) {
 	t.Setenv("SMTP_USER", "")
 	t.Setenv("SMTP_PASSWORD", "")
 	t.Setenv("SMTP_FROM", "")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "")
+	t.Setenv("COOKIE_DOMAIN", "")
+	t.Setenv("COOKIE_SECURE", "")
 }
 
 func TestLoadDefaultsEnvAndFlags(t *testing.T) {
@@ -126,6 +129,12 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if cfg.SMTPFrom != DefaultSMTPFrom {
 		t.Errorf("SMTPFrom = %q, want %q", cfg.SMTPFrom, DefaultSMTPFrom)
 	}
+	if cfg.EffectiveCookieSecure() {
+		t.Errorf("EffectiveCookieSecure() = true, want false in local development default")
+	}
+	if got := cfg.EffectiveCORSAllowedOrigins(); len(got) != 1 || got[0] != DefaultFrontendURL {
+		t.Errorf("EffectiveCORSAllowedOrigins() = %v, want [%s]", got, DefaultFrontendURL)
+	}
 
 	// Environment variables override defaults, and CLI flags override environment variables.
 	t.Setenv("PORT", "9091")
@@ -154,6 +163,9 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("SMTP_USER", "ahmad@gmail.com")
 	t.Setenv("SMTP_PASSWORD", "app-pass")
 	t.Setenv("SMTP_FROM", "Crochetee <noreply@ahmadfaisal.dev>")
+	t.Setenv("CORS_ALLOWED_ORIGINS", "https://crochetee.ahmadfaisal.dev, http://localhost:5173")
+	t.Setenv("COOKIE_DOMAIN", "")
+	t.Setenv("COOKIE_SECURE", "true")
 
 	cfgEnv, err := Load([]string{"-port", "7777"})
 	if err != nil {
@@ -195,6 +207,12 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	}
 	if cfgEnv.SMTPHost != "smtp.gmail.com" || cfgEnv.SMTPPort != 465 || cfgEnv.SMTPUser != "ahmad@gmail.com" || cfgEnv.SMTPPassword != "app-pass" || cfgEnv.SMTPFrom != "Crochetee <noreply@ahmadfaisal.dev>" {
 		t.Errorf("unexpected SMTP env config: %+v", cfgEnv)
+	}
+	if !cfgEnv.EffectiveCookieSecure() {
+		t.Errorf("EffectiveCookieSecure() = false, want true")
+	}
+	if got := cfgEnv.EffectiveCORSAllowedOrigins(); len(got) != 2 || got[0] != "https://crochetee.ahmadfaisal.dev" || got[1] != "http://localhost:5173" {
+		t.Errorf("EffectiveCORSAllowedOrigins() = %v", got)
 	}
 }
 

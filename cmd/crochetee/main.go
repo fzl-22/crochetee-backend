@@ -127,6 +127,8 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		SMTPUser:     cfg.SMTPUser,
 		SMTPPassword: cfg.SMTPPassword,
 		SMTPFrom:     cfg.SMTPFrom,
+		CookieDomain: cfg.CookieDomain,
+		CookieSecure: cfg.EffectiveCookieSecure(),
 	})
 	if err != nil {
 		logger.Error("failed to initialize user module", slog.Any("error", err))
@@ -143,8 +145,9 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 	crochetMod := crochetmodule.NewModule(db, userMod.AuthMiddleware, logger, userMod.RequireVerifiedMiddleware)
 
 	srv := httpserver.New(httpserver.ServerConfig{
-		Port:   cfg.Port,
-		Logger: logger,
+		Port:           cfg.Port,
+		Logger:         logger,
+		AllowedOrigins: cfg.EffectiveCORSAllowedOrigins(),
 		Modules: []httpserver.RouteRegistrar{
 			systemMod,
 			userMod,

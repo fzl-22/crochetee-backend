@@ -41,6 +41,8 @@ type EmailConfig struct {
 	SMTPUser     string
 	SMTPPassword string
 	SMTPFrom     string
+	CookieDomain string
+	CookieSecure bool
 }
 
 func NewModule(db *gorm.DB, hasher domain.PasswordHasher, logger *slog.Logger) *Module {
@@ -72,10 +74,17 @@ func NewModuleWithEmailConfig(db *gorm.DB, hasher domain.PasswordHasher, logger 
 
 	repo := repository.NewPostgresUserRepository(db)
 	uc := usecase.NewAccountUsecase(repo, repo, emailSender, hasher, logger, repo)
-	return NewModuleFromAccountUsecase(uc), nil
+	return newModuleWithOptions(uc, userhttp.CookieConfig{
+		Domain: emailCfg.CookieDomain,
+		Secure: emailCfg.CookieSecure,
+	}), nil
 }
 
 func NewModuleFromAccountUsecase(uc usecase.AccountUsecase, rateLimiters ...*middleware.RateLimiter) *Module {
+	return newModuleWithOptions(uc, userhttp.CookieConfig{}, rateLimiters...)
+}
+
+func newModuleWithOptions(uc usecase.AccountUsecase, cookieCfg userhttp.CookieConfig, rateLimiters ...*middleware.RateLimiter) *Module {
 	limiter := defaultRateLimiter()
 	if len(rateLimiters) > 0 && rateLimiters[0] != nil {
 		limiter = rateLimiters[0]
@@ -88,7 +97,7 @@ func NewModuleFromAccountUsecase(uc usecase.AccountUsecase, rateLimiters ...*mid
 		AuthMiddleware:            authMW,
 		RequireVerifiedMiddleware: verifiedMW,
 		RateLimiter:               limiter,
-		handler:                   userhttp.NewHandler(authMW, uc, uc, limiter.Middleware()),
+		handler:                   userhttp.NewHandlerWithCookieConfig(authMW, uc, uc, cookieCfg, limiter.Middleware()),
 	}
 }
 

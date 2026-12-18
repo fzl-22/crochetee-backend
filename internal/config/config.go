@@ -89,6 +89,9 @@ type Config struct {
 	SMTPUser                 string        `mapstructure:"SMTP_USER"`
 	SMTPPassword             string        `mapstructure:"SMTP_PASSWORD"`
 	SMTPFrom                 string        `mapstructure:"SMTP_FROM"`
+	CORSAllowedOrigins       string        `mapstructure:"CORS_ALLOWED_ORIGINS"`
+	CookieDomain             string        `mapstructure:"COOKIE_DOMAIN"`
+	CookieSecure             string        `mapstructure:"COOKIE_SECURE"`
 }
 
 func Load(args []string) (Config, error) {
@@ -121,6 +124,9 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("SMTP_USER", "")
 	v.SetDefault("SMTP_PASSWORD", "")
 	v.SetDefault("SMTP_FROM", DefaultSMTPFrom)
+	v.SetDefault("CORS_ALLOWED_ORIGINS", "")
+	v.SetDefault("COOKIE_DOMAIN", "")
+	v.SetDefault("COOKIE_SECURE", "")
 
 	// Load optional .env file if present (environment variables and flags take precedence).
 	configFile := strings.TrimSpace(os.Getenv("CONFIG_FILE"))
@@ -165,6 +171,9 @@ func Load(args []string) (Config, error) {
 		"SMTP_USER",
 		"SMTP_PASSWORD",
 		"SMTP_FROM",
+		"CORS_ALLOWED_ORIGINS",
+		"COOKIE_DOMAIN",
+		"COOKIE_SECURE",
 	}
 	for _, key := range envKeys {
 		if err := v.BindEnv(key); err != nil {
@@ -313,6 +322,43 @@ func (c *Config) Sanitize() {
 	c.OTELExporterOTLPEndpoint = strings.TrimSpace(c.OTELExporterOTLPEndpoint)
 	c.OTELExporterOTLPHeaders = strings.TrimSpace(c.OTELExporterOTLPHeaders)
 	c.OTELMetricsTemporality = strings.ToLower(strings.TrimSpace(c.OTELMetricsTemporality))
+	c.FrontendURL = strings.TrimRight(strings.TrimSpace(c.FrontendURL), "/")
+	c.CORSAllowedOrigins = strings.TrimSpace(c.CORSAllowedOrigins)
+	c.CookieDomain = strings.TrimSpace(c.CookieDomain)
+	c.CookieSecure = strings.ToLower(strings.TrimSpace(c.CookieSecure))
+}
+
+// EffectiveCORSAllowedOrigins returns explicit origins required when AllowCredentials is enabled.
+func (c Config) EffectiveCORSAllowedOrigins() []string {
+	var origins []string
+	if c.CORSAllowedOrigins != "" {
+		for raw := range strings.SplitSeq(c.CORSAllowedOrigins, ",") {
+			origin := strings.TrimRight(strings.TrimSpace(raw), "/")
+			if origin != "" && origin != "*" && !slices.Contains(origins, origin) {
+				origins = append(origins, origin)
+			}
+		}
+	}
+	if len(origins) == 0 {
+		if c.FrontendURL != "" {
+			origins = append(origins, c.FrontendURL)
+		} else {
+			origins = append(origins, DefaultFrontendURL)
+		}
+	}
+	return origins
+}
+
+// EffectiveCookieSecure returns whether auth cookies require HTTPS.
+// When COOKIE_SECURE is unset, it enables Secure in production or when FRONTEND_URL uses https://.
+func (c Config) EffectiveCookieSecure() bool {
+	if c.CookieSecure == "true" {
+		return true
+	}
+	if c.CookieSecure == "false" {
+		return false
+	}
+	return c.Env == "production" || strings.HasPrefix(strings.ToLower(c.FrontendURL), "https://")
 }
 
 // Validate checks all configuration fields and joins any validation errors.
@@ -411,6 +457,10 @@ func (c Config) Validate() error {
 
 	if err := validateLogFile(c.LogFile); err != nil {
 		errs = append(errs, err)
+	}
+
+	if c.CookieSecure != "" && c.CookieSecure != "true" && c.CookieSecure != "false" {
+		errs = append(errs, fmt.Errorf("COOKIE_SECURE must be \"true\", \"false\", or empty, got %q", c.CookieSecure))
 	}
 
 	if c.Hostname == "" || containsControlChar(c.Hostname) {

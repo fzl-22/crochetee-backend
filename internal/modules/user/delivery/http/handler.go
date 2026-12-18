@@ -3,6 +3,7 @@ package http
 import (
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 
@@ -12,17 +13,33 @@ import (
 	"crochetee/backend/internal/platform/observability"
 )
 
+type CookieConfig struct {
+	Domain string
+	Secure bool
+}
+
 type Handler struct {
 	authUsecase         usecase.AuthUsecase
 	accountUsecase      usecase.AccountUsecase
 	authMiddleware      fiber.Handler
 	rateLimitMiddleware fiber.Handler
+	cookieCfg           CookieConfig
 }
 
 func NewHandler(
 	authMiddleware fiber.Handler,
 	authUsecase usecase.AuthUsecase,
 	accountUsecase usecase.AccountUsecase,
+	rateLimitMiddleware ...fiber.Handler,
+) *Handler {
+	return NewHandlerWithCookieConfig(authMiddleware, authUsecase, accountUsecase, CookieConfig{}, rateLimitMiddleware...)
+}
+
+func NewHandlerWithCookieConfig(
+	authMiddleware fiber.Handler,
+	authUsecase usecase.AuthUsecase,
+	accountUsecase usecase.AccountUsecase,
+	cookieCfg CookieConfig,
 	rateLimitMiddleware ...fiber.Handler,
 ) *Handler {
 	rlMW := func(c fiber.Ctx) error { return c.Next() }
@@ -34,6 +51,7 @@ func NewHandler(
 		accountUsecase:      accountUsecase,
 		authMiddleware:      authMiddleware,
 		rateLimitMiddleware: rlMW,
+		cookieCfg:           cookieCfg,
 	}
 }
 
@@ -169,10 +187,9 @@ func (h *Handler) Login(c fiber.Ctx) error {
 		if err != nil {
 			return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 		}
+		h.setAuthCookies(c, pair)
 		return middleware.HTTPSuccess(c, fiber.StatusOK, "login successful", fiber.Map{
-			"accessToken":     pair.AccessToken,
-			"refreshToken":    pair.RefreshToken,
-			"tokenType":       "Bearer",
+			"tokenType":       "Cookie",
 			"expiresIn":       pair.ExpiresIn,
 			"jti":             pair.JTI,
 			"id":              user.ID,
@@ -195,18 +212,26 @@ func (h *Handler) Refresh(c fiber.Ctx) error {
 	if h.accountUsecase == nil {
 		return middleware.HTTPError(c, fiber.StatusNotImplemented, errors.New("refresh unavailable"))
 	}
-	var req refreshRequest
-	if ok, err := middleware.BindJSON(c, &req); !ok {
-		return err
+	rawRefresh := strings.TrimSpace(c.Cookies(RefreshTokenCookieName))
+	if rawRefresh == "" && len(c.Body()) > 0 {
+		var req refreshRequest
+		if ok, err := middleware.BindJSON(c, &req); !ok {
+			return err
+		}
+		rawRefresh = strings.TrimSpace(req.RefreshToken)
 	}
-	pair, err := h.accountUsecase.RefreshSession(c.Context(), req.RefreshToken)
+	if rawRefresh == "" {
+		h.clearAuthCookies(c)
+		return mapAccountError(c, domain.ErrUnauthorized)
+	}
+	pair, err := h.accountUsecase.RefreshSession(c.Context(), rawRefresh)
 	if err != nil {
+		h.clearAuthCookies(c)
 		return mapAccountError(c, err)
 	}
+	h.setAuthCookies(c, pair)
 	return middleware.HTTPSuccess(c, fiber.StatusOK, "session refreshed", fiber.Map{
-		"accessToken":     pair.AccessToken,
-		"refreshToken":    pair.RefreshToken,
-		"tokenType":       "Bearer",
+		"tokenType":       "Cookie",
 		"expiresIn":       pair.ExpiresIn,
 		"jti":             pair.JTI,
 		"id":              pair.User.ID,
@@ -224,19 +249,91 @@ func (h *Handler) Refresh(c fiber.Ctx) error {
 
 func (h *Handler) Logout(c fiber.Ctx) error {
 	if h.accountUsecase == nil {
+		h.clearAuthCookies(c)
 		return middleware.HTTPSuccess(c, fiber.StatusOK, "logged out", nil)
 	}
 	userID, _ := middleware.CurrentUserID(c)
 	jti, exp := middleware.CurrentTokenMeta(c)
 
-	var req refreshRequest
-	if len(c.Body()) > 0 {
+	rawRefresh := strings.TrimSpace(c.Cookies(RefreshTokenCookieName))
+	if rawRefresh == "" && len(c.Body()) > 0 {
+		var req refreshRequest
 		_ = c.Bind().Body(&req)
+		rawRefresh = strings.TrimSpace(req.RefreshToken)
 	}
-	if err := h.accountUsecase.Logout(c.Context(), userID, jti, exp, req.RefreshToken); err != nil {
+	if err := h.accountUsecase.Logout(c.Context(), userID, jti, exp, rawRefresh); err != nil {
 		return middleware.HTTPError(c, fiber.StatusInternalServerError, err)
 	}
+	h.clearAuthCookies(c)
 	return middleware.HTTPSuccess(c, fiber.StatusOK, "logged out successfully", nil)
+}
+
+func (h *Handler) isCookieSecure(c fiber.Ctx) bool {
+	return h.cookieCfg.Secure ||
+		c.Protocol() == "https" ||
+		strings.EqualFold(c.Get("X-Forwarded-Proto"), "https")
+}
+
+func (h *Handler) setAuthCookies(c fiber.Ctx, pair *domain.TokenPair) {
+	if pair == nil {
+		return
+	}
+	secure := h.isCookieSecure(c)
+	now := time.Now().UTC()
+	accessTTL := time.Duration(pair.ExpiresIn) * time.Second
+	if accessTTL <= 0 {
+		accessTTL = 15 * time.Minute
+	}
+	c.Cookie(&fiber.Cookie{
+		Name:     AccessTokenCookieName,
+		Value:    pair.AccessToken,
+		Path:     "/",
+		Domain:   h.cookieCfg.Domain,
+		Expires:  now.Add(accessTTL),
+		MaxAge:   int(accessTTL.Seconds()),
+		Secure:   secure,
+		HTTPOnly: true,
+		SameSite: fiber.CookieSameSiteStrictMode,
+	})
+	refreshTTL := 7 * 24 * time.Hour
+	c.Cookie(&fiber.Cookie{
+		Name:     RefreshTokenCookieName,
+		Value:    pair.RefreshToken,
+		Path:     "/api",
+		Domain:   h.cookieCfg.Domain,
+		Expires:  now.Add(refreshTTL),
+		MaxAge:   int(refreshTTL.Seconds()),
+		Secure:   secure,
+		HTTPOnly: true,
+		SameSite: fiber.CookieSameSiteStrictMode,
+	})
+}
+
+func (h *Handler) clearAuthCookies(c fiber.Ctx) {
+	secure := h.isCookieSecure(c)
+	expired := time.Unix(0, 0).UTC()
+	c.Cookie(&fiber.Cookie{
+		Name:     AccessTokenCookieName,
+		Value:    "",
+		Path:     "/",
+		Domain:   h.cookieCfg.Domain,
+		Expires:  expired,
+		MaxAge:   -1,
+		Secure:   secure,
+		HTTPOnly: true,
+		SameSite: fiber.CookieSameSiteStrictMode,
+	})
+	c.Cookie(&fiber.Cookie{
+		Name:     RefreshTokenCookieName,
+		Value:    "",
+		Path:     "/api",
+		Domain:   h.cookieCfg.Domain,
+		Expires:  expired,
+		MaxAge:   -1,
+		Secure:   secure,
+		HTTPOnly: true,
+		SameSite: fiber.CookieSameSiteStrictMode,
+	})
 }
 
 func (h *Handler) GetEULA(c fiber.Ctx) error {
