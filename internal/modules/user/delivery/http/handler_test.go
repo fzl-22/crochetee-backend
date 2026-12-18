@@ -20,6 +20,7 @@ import (
 	usermodule "crochetee/backend/internal/modules/user"
 	"crochetee/backend/internal/modules/user/domain"
 	"crochetee/backend/internal/modules/user/usecase"
+	"crochetee/backend/internal/platform/httpserver/middleware"
 )
 
 type memUserRepo struct {
@@ -270,8 +271,12 @@ func (r *memCrochetRepo) Delete(_ context.Context, id string, userID uuid.UUID) 
 func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	userRepo := newMemUserRepo()
 	mailer := &memEmailSender{}
-	accUC := usecase.NewAccountUsecase(userRepo, userRepo, mailer, memHasher{}, nil, userRepo)
-	userMod := usermodule.NewModuleFromAccountUsecase(accUC)
+	accUC := usecase.NewAccountUsecaseWithJWTSecret(userRepo, userRepo, mailer, memHasher{}, nil, "test-jwt-secret-at-least-32-characters", userRepo)
+	userMod := usermodule.NewModuleFromAccountUsecase(accUC, middleware.NewRateLimiter(middleware.RateLimitConfig{
+		AuthenticatedLimit:   120,
+		UnauthenticatedLimit: 50,
+		Window:               time.Minute,
+	}))
 
 	crochetUC := crochetusecase.NewCrochetUsecase(&memCrochetRepo{store: make(map[string]crochetdomain.CrochetProject)}, nil)
 	crochetMod := crochetmodule.NewModuleFromUsecase(crochetUC, userMod.AuthMiddleware, userMod.RequireVerifiedMiddleware)
@@ -387,7 +392,14 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("unexpected 403 envelope: %+v", forbiddenEnv)
 	}
 
-	// 5. Verify email and refresh session via HttpOnly refresh cookie to obtain verified access cookie
+	// 5. GET /api/verify-email must not exist (only POST should verify tokens)
+	getVerifyReq := httptest.NewRequest(http.MethodGet, "/api/verify-email?token="+mailer.verifyToken, nil)
+	resp, _ = app.Test(getVerifyReq)
+	if resp.StatusCode != http.StatusMethodNotAllowed && resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected GET /api/verify-email to be disallowed (405/404), got %d", resp.StatusCode)
+	}
+
+	// Verify email via POST and refresh session via HttpOnly refresh cookie to obtain verified access cookie
 	verifyReq := httptest.NewRequest(http.MethodPost, "/api/verify-email", strings.NewReader(`{"token":"`+mailer.verifyToken+`"}`))
 	verifyReq.Header.Set("Content-Type", "application/json")
 	resp, _ = app.Test(verifyReq)
@@ -470,7 +482,28 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 		t.Fatalf("expected 200 on /api/change-password, got %d", resp.StatusCode)
 	}
 
-	// 10. Refresh rotates cookies
+	// 10. Password change revokes prior refresh tokens; re-login + refresh rotates cookies
+	staleRefReq := httptest.NewRequest(http.MethodPost, "/api/refresh", nil)
+	staleRefReq.AddCookie(refreshCookie)
+	resp, _ = app.Test(staleRefReq)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on /api/refresh with revoked token after change-password, got %d", resp.StatusCode)
+	}
+
+	reloginReq := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"bunny","password":"changedpass123"}`))
+	reloginReq.Header.Set("Content-Type", "application/json")
+	resp, _ = app.Test(reloginReq)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on re-login with changed password, got %d", resp.StatusCode)
+	}
+	var reloginEnv struct {
+		Status bool           `json:"status"`
+		Data   map[string]any `json:"data"`
+	}
+	_ = json.NewDecoder(resp.Body).Decode(&reloginEnv)
+	tokenResp = reloginEnv.Data
+	refreshCookie = mustCookie(t, resp, "crochetee_refresh_token")
+
 	refReq := httptest.NewRequest(http.MethodPost, "/api/refresh", nil)
 	refReq.AddCookie(refreshCookie)
 	resp, _ = app.Test(refReq)
@@ -506,6 +539,38 @@ func TestAccountFlowAndLimitedFeaturesWhenUnverified(t *testing.T) {
 	resp, _ = app.Test(meAfterLogout)
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401 on /api/me after logout jti revocation, got %d", resp.StatusCode)
+	}
+}
+
+func TestAuthEndpointsStrictRateLimit(t *testing.T) {
+	userRepo := newMemUserRepo()
+	mailer := &memEmailSender{}
+	accUC := usecase.NewAccountUsecaseWithJWTSecret(userRepo, userRepo, mailer, memHasher{}, nil, "test-jwt-secret-at-least-32-characters", userRepo)
+	userMod := usermodule.NewModuleFromAccountUsecase(accUC)
+
+	app := fiber.New()
+	userMod.RegisterRoutes(app)
+
+	for i := range 10 {
+		req := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"nobody","password":"wrong"}`))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatalf("attempt %d err=%v", i+1, err)
+		}
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("attempt %d expected 401, got %d", i+1, resp.StatusCode)
+		}
+	}
+
+	req11 := httptest.NewRequest(http.MethodPost, "/api/login", strings.NewReader(`{"identifier":"nobody","password":"wrong"}`))
+	req11.Header.Set("Content-Type", "application/json")
+	resp, err := app.Test(req11)
+	if err != nil {
+		t.Fatalf("attempt 11 err=%v", err)
+	}
+	if resp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on 11th unauthenticated auth request, got %d", resp.StatusCode)
 	}
 }
 

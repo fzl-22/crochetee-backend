@@ -42,10 +42,15 @@ func clearConfigEnv(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "")
 	t.Setenv("COOKIE_DOMAIN", "")
 	t.Setenv("COOKIE_SECURE", "")
+	t.Setenv("JWT_SECRET", "")
+	t.Setenv("TRUST_PROXY", "")
+	t.Setenv("PROXY_HEADER", "")
+	t.Setenv("TRUSTED_PROXIES", "")
 }
 
 func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	clearConfigEnv(t)
+	t.Setenv("JWT_SECRET", "dev-test-jwt-secret-at-least-32-chars")
 
 	cfg, err := Load(nil)
 	if err != nil {
@@ -166,6 +171,8 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	t.Setenv("CORS_ALLOWED_ORIGINS", "https://crochetee.ahmadfaisal.dev, http://localhost:5173")
 	t.Setenv("COOKIE_DOMAIN", "")
 	t.Setenv("COOKIE_SECURE", "true")
+	t.Setenv("JWT_SECRET", "prod-test-jwt-secret-at-least-32-chars")
+	t.Setenv("TRUSTED_PROXIES", "10.0.0.0/8, 173.245.48.0/20")
 
 	cfgEnv, err := Load([]string{"-port", "7777"})
 	if err != nil {
@@ -214,13 +221,22 @@ func TestLoadDefaultsEnvAndFlags(t *testing.T) {
 	if got := cfgEnv.EffectiveCORSAllowedOrigins(); len(got) != 2 || got[0] != "https://crochetee.ahmadfaisal.dev" || got[1] != "http://localhost:5173" {
 		t.Errorf("EffectiveCORSAllowedOrigins() = %v", got)
 	}
+	if cfgEnv.JWTSecret != "prod-test-jwt-secret-at-least-32-chars" {
+		t.Errorf("JWTSecret = %q", cfgEnv.JWTSecret)
+	}
+	if !cfgEnv.TrustProxy || cfgEnv.ProxyHeader != DefaultProxyHeader {
+		t.Errorf("unexpected proxy config: TrustProxy=%v ProxyHeader=%q", cfgEnv.TrustProxy, cfgEnv.ProxyHeader)
+	}
+	if proxies := cfgEnv.EffectiveTrustedProxies(); len(proxies) != 2 || proxies[0] != "10.0.0.0/8" || proxies[1] != "173.245.48.0/20" {
+		t.Errorf("EffectiveTrustedProxies() = %v", proxies)
+	}
 }
 
 func TestLoadDotEnvFile(t *testing.T) {
 	clearConfigEnv(t)
 
 	envFile := filepath.Join(t.TempDir(), ".env")
-	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=crochetee_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Runtime\nENV=staging\nLOG_LEVEL=warn\nLOG_LEVEL=warn\nAUTO_MIGRATE=false\n"
+	content := "# Server\nPORT=9123\n\n# Database\nDB_USER=admin\nDB_HOST=db.local\nDB_PORT=5544\nDB_NAME=crochetee_test\nDB_SSL_ENABLED=true\nDB_MAX_OPEN_CONNS=40\nDB_MAX_IDLE_CONNS=15\nDB_CONN_MAX_LIFETIME=10m\n\n# Auth\nJWT_SECRET=staging-env-jwt-secret-at-least-32-chars\n\n# Runtime\nENV=staging\nLOG_LEVEL=warn\nLOG_LEVEL=warn\nAUTO_MIGRATE=false\n"
 	if err := os.WriteFile(envFile, []byte(content), 0o600); err != nil {
 		t.Fatalf("write temp .env: %v", err)
 	}
@@ -271,6 +287,7 @@ func TestConfigSanitization(t *testing.T) {
 	clearConfigEnv(t)
 
 	t.Setenv("ENV", "  PROD  ")
+	t.Setenv("JWT_SECRET", "sanitization-test-jwt-secret-at-least-32-chars")
 	t.Setenv("LOG_LEVEL", "  WARNING  ")
 	t.Setenv("CROCHETEE_LOG_FILE", "  ./logs//app.log  ")
 	t.Setenv("OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE", "  DELTA  ")
@@ -350,6 +367,26 @@ func TestConfigValidationErrors(t *testing.T) {
 			name:       "log file points to existing directory",
 			env:        map[string]string{"CROCHETEE_LOG_FILE": existingDir},
 			wantErrSub: "points to an existing directory",
+		},
+		{
+			name:       "empty jwt secret fails closed",
+			env:        map[string]string{},
+			wantErrSub: "JWT_SECRET must not be empty",
+		},
+		{
+			name:       "production missing jwt secret fails closed",
+			env:        map[string]string{"ENV": "production"},
+			wantErrSub: "JWT_SECRET must not be empty",
+		},
+		{
+			name:       "short jwt secret rejected",
+			env:        map[string]string{"ENV": "development", "JWT_SECRET": "too-short"},
+			wantErrSub: "JWT_SECRET must be at least 32 characters",
+		},
+		{
+			name:       "invalid trusted proxies CIDR rejected",
+			env:        map[string]string{"TRUSTED_PROXIES": "not-an-ip"},
+			wantErrSub: "TRUSTED_PROXIES entry",
 		},
 	}
 

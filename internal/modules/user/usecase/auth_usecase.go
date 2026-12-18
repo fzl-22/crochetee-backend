@@ -96,6 +96,18 @@ func NewAccountUsecase(
 	logger *slog.Logger,
 	refreshRepo ...domain.RefreshTokenRepository,
 ) AccountUsecase {
+	return NewAccountUsecaseWithJWTSecret(userRepo, tokenRepo, emailSender, hasher, logger, "", refreshRepo...)
+}
+
+func NewAccountUsecaseWithJWTSecret(
+	userRepo domain.UserRepository,
+	tokenRepo domain.UserTokenRepository,
+	emailSender domain.EmailSender,
+	hasher domain.PasswordHasher,
+	logger *slog.Logger,
+	jwtSecret string,
+	refreshRepo ...domain.RefreshTokenRepository,
+) AccountUsecase {
 	var rRepo domain.RefreshTokenRepository
 	if len(refreshRepo) > 0 {
 		rRepo = refreshRepo[0]
@@ -111,7 +123,7 @@ func NewAccountUsecase(
 		eulaRepo:        eRepo,
 		emailSender:     emailSender,
 		hasher:          hasher,
-		jwtManager:      security.NewJWTManager("crochetee-dev-secret-change-me", 15*time.Minute),
+		jwtManager:      security.NewJWTManager(jwtSecret, 15*time.Minute),
 		refreshTokenTTL: 7 * 24 * time.Hour,
 		logger:          logger,
 	}
@@ -394,6 +406,11 @@ func (u *authUsecase) ResetPassword(ctx context.Context, rawToken, newPassword s
 	if err := u.userRepo.UpdatePassword(ctx, tok.UserID, hash); err != nil {
 		return err
 	}
+	if u.refreshRepo != nil {
+		if err := u.refreshRepo.RevokeAllUserRefreshTokens(ctx, tok.UserID, now); err != nil {
+			return err
+		}
+	}
 	return u.tokenRepo.MarkTokenUsed(ctx, tok.ID, now)
 }
 
@@ -428,7 +445,15 @@ func (u *authUsecase) ChangePassword(ctx context.Context, userID uuid.UUID, curr
 	if err != nil {
 		return fmt.Errorf("hash password: %w", err)
 	}
-	return u.userRepo.UpdatePassword(ctx, userID, hash)
+	if err := u.userRepo.UpdatePassword(ctx, userID, hash); err != nil {
+		return err
+	}
+	if u.refreshRepo != nil {
+		if err := u.refreshRepo.RevokeAllUserRefreshTokens(ctx, userID, time.Now().UTC()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (u *authUsecase) GetProfile(ctx context.Context, userID uuid.UUID) (*domain.User, error) {
@@ -443,7 +468,7 @@ func (u *authUsecase) IssueTokenPair(ctx context.Context, user *domain.User) (*d
 		return nil, domain.ErrUnauthorized
 	}
 	if u.jwtManager == nil {
-		u.jwtManager = security.NewJWTManager("crochetee-dev-secret-change-me", 15*time.Minute)
+		return nil, security.ErrJWTNotConfigured
 	}
 	if u.refreshTokenTTL <= 0 {
 		u.refreshTokenTTL = 7 * 24 * time.Hour
@@ -555,7 +580,7 @@ func (u *authUsecase) Logout(ctx context.Context, userID uuid.UUID, jti string, 
 
 func (u *authUsecase) ValidateAccessToken(ctx context.Context, accessToken string) (*security.AccessClaims, error) {
 	if u.jwtManager == nil {
-		u.jwtManager = security.NewJWTManager("crochetee-dev-secret-change-me", 15*time.Minute)
+		return nil, domain.ErrUnauthorized
 	}
 	claims, err := u.jwtManager.ParseAccessToken(accessToken, time.Now().UTC())
 	if err != nil {

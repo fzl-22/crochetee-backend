@@ -337,7 +337,24 @@ func TestServerModulesIntegration(t *testing.T) {
 		t.Errorf("authenticated POST /debug/shutdown status = %d, want 200", resp.StatusCode)
 	}
 
-	// 8. /readyz flips to 503 once shutdown has been signaled
+	// 8. Disallowed Origin / Sec-Fetch-Site cross-site rejected on mutations (CSRF defense)
+	csrfOriginReq := httptest.NewRequest(http.MethodPost, "/api/projects", strings.NewReader(`{}`))
+	csrfOriginReq.AddCookie(accessCookie)
+	csrfOriginReq.Header.Set("Origin", "https://attacker.example")
+	resp, _ = app.Test(csrfOriginReq)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("disallowed Origin POST /api/projects status = %d, want 403", resp.StatusCode)
+	}
+
+	csrfFetchSiteReq := httptest.NewRequest(http.MethodPost, "/api/projects", strings.NewReader(`{}`))
+	csrfFetchSiteReq.AddCookie(accessCookie)
+	csrfFetchSiteReq.Header.Set("Sec-Fetch-Site", "cross-site")
+	resp, _ = app.Test(csrfFetchSiteReq)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("Sec-Fetch-Site cross-site POST /api/projects status = %d, want 403", resp.StatusCode)
+	}
+
+	// 9. /readyz flips to 503 once shutdown has been signaled
 	systemMod.MarkShuttingDown()
 	resp, _ = app.Test(httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	if resp.StatusCode != http.StatusServiceUnavailable {
@@ -348,4 +365,53 @@ func TestServerModulesIntegration(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("GET /healthz after shutdown status = %d, want 200", resp.StatusCode)
 	}
+}
+
+func TestServerTrustProxyResolvesClientIP(t *testing.T) {
+	var seenIP string
+	probeMod := &ipCaptureModule{onHit: func(ip string) { seenIP = ip }}
+	srv := httpserver.New(httpserver.ServerConfig{
+		Port:           0,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		TrustProxy:     true,
+		TrustedProxies: []string{"0.0.0.0/32"},
+		Modules:        []httpserver.RouteRegistrar{probeMod},
+	})
+	req := httptest.NewRequest(http.MethodGet, "/ip", nil)
+	req.Header.Set("X-Forwarded-For", "198.51.100.42")
+	resp, err := srv.App().Test(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /ip status=%v err=%v", resp.StatusCode, err)
+	}
+	if seenIP != "198.51.100.42" {
+		t.Fatalf("expected resolved X-Forwarded-For IP 198.51.100.42, got %q", seenIP)
+	}
+
+	// Without TrustProxy, forwarding header must be ignored
+	untrustedSrv := httpserver.New(httpserver.ServerConfig{
+		Port:       0,
+		Logger:     slog.New(slog.NewTextHandler(io.Discard, nil)),
+		TrustProxy: false,
+		Modules:    []httpserver.RouteRegistrar{probeMod},
+	})
+	req2 := httptest.NewRequest(http.MethodGet, "/ip", nil)
+	req2.Header.Set("X-Forwarded-For", "198.51.100.42")
+	resp2, err := untrustedSrv.App().Test(req2)
+	if err != nil || resp2.StatusCode != http.StatusOK {
+		t.Fatalf("untrusted GET /ip status=%v err=%v", resp2.StatusCode, err)
+	}
+	if seenIP == "198.51.100.42" {
+		t.Fatalf("expected forwarding header to be ignored when TrustProxy=false, got %q", seenIP)
+	}
+}
+
+type ipCaptureModule struct {
+	onHit func(string)
+}
+
+func (m *ipCaptureModule) RegisterRoutes(app *fiber.App) {
+	app.Get("/ip", func(c fiber.Ctx) error {
+		m.onHit(c.IP())
+		return c.SendStatus(fiber.StatusOK)
+	})
 }

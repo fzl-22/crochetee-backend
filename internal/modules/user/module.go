@@ -1,6 +1,7 @@
 package user
 
 import (
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
@@ -32,6 +33,14 @@ func defaultRateLimiter() *middleware.RateLimiter {
 	})
 }
 
+func defaultAuthRateLimiter() *middleware.RateLimiter {
+	return middleware.NewRateLimiter(middleware.RateLimitConfig{
+		AuthenticatedLimit:   120,
+		UnauthenticatedLimit: 10,
+		Window:               time.Minute,
+	})
+}
+
 // EmailConfig selects between SMTP email delivery (when SMTPHost is non-empty)
 // and log-based email output in local development.
 type EmailConfig struct {
@@ -41,6 +50,7 @@ type EmailConfig struct {
 	SMTPUser     string
 	SMTPPassword string
 	SMTPFrom     string
+	JWTSecret    string
 	CookieDomain string
 	CookieSecure bool
 }
@@ -52,8 +62,12 @@ func NewModule(db *gorm.DB, hasher domain.PasswordHasher, logger *slog.Logger) *
 	return NewModuleFromAccountUsecase(uc)
 }
 
-// NewModuleWithEmailConfig builds the user module with explicit frontend URL and SMTP settings.
+// NewModuleWithEmailConfig builds the user module with explicit frontend URL, SMTP, and JWT settings.
 func NewModuleWithEmailConfig(db *gorm.DB, hasher domain.PasswordHasher, logger *slog.Logger, emailCfg EmailConfig) (*Module, error) {
+	if strings.TrimSpace(emailCfg.JWTSecret) == "" {
+		return nil, errors.New("JWT_SECRET must not be empty")
+	}
+
 	var emailSender domain.EmailSender
 	if strings.TrimSpace(emailCfg.SMTPHost) != "" {
 		smtpSender, err := repository.NewSMTPEmailSender(repository.SMTPConfig{
@@ -73,7 +87,7 @@ func NewModuleWithEmailConfig(db *gorm.DB, hasher domain.PasswordHasher, logger 
 	}
 
 	repo := repository.NewPostgresUserRepository(db)
-	uc := usecase.NewAccountUsecase(repo, repo, emailSender, hasher, logger, repo)
+	uc := usecase.NewAccountUsecaseWithJWTSecret(repo, repo, emailSender, hasher, logger, emailCfg.JWTSecret, repo)
 	return newModuleWithOptions(uc, userhttp.CookieConfig{
 		Domain: emailCfg.CookieDomain,
 		Secure: emailCfg.CookieSecure,
@@ -86,8 +100,10 @@ func NewModuleFromAccountUsecase(uc usecase.AccountUsecase, rateLimiters ...*mid
 
 func newModuleWithOptions(uc usecase.AccountUsecase, cookieCfg userhttp.CookieConfig, rateLimiters ...*middleware.RateLimiter) *Module {
 	limiter := defaultRateLimiter()
+	authLimiter := defaultAuthRateLimiter()
 	if len(rateLimiters) > 0 && rateLimiters[0] != nil {
 		limiter = rateLimiters[0]
+		authLimiter = rateLimiters[0]
 	}
 	authMW := userhttp.BearerAuth(uc, limiter)
 	verifiedMW := userhttp.RequireVerifiedEmail()
@@ -97,7 +113,7 @@ func newModuleWithOptions(uc usecase.AccountUsecase, cookieCfg userhttp.CookieCo
 		AuthMiddleware:            authMW,
 		RequireVerifiedMiddleware: verifiedMW,
 		RateLimiter:               limiter,
-		handler:                   userhttp.NewHandlerWithCookieConfig(authMW, uc, uc, cookieCfg, limiter.Middleware()),
+		handler:                   userhttp.NewHandlerWithCookieConfig(authMW, uc, uc, cookieCfg, authLimiter.Middleware()),
 	}
 }
 

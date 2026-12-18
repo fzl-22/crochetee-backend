@@ -66,7 +66,6 @@ func (h *Handler) RegisterRoutes(app *fiber.App) {
 	app.Post("/api/register", h.rateLimitMiddleware, h.Register)
 	app.Post("/api/refresh", h.rateLimitMiddleware, h.Refresh)
 	app.Post("/api/verify-email", h.rateLimitMiddleware, h.VerifyEmail)
-	app.Get("/api/verify-email", h.rateLimitMiddleware, h.VerifyEmail)
 	app.Post("/api/resend-verification", h.rateLimitMiddleware, h.ResendVerification)
 	app.Post("/api/forgot-password", h.rateLimitMiddleware, h.ForgotPassword)
 	app.Post("/api/reset-password", h.rateLimitMiddleware, h.ResetPassword)

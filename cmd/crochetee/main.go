@@ -127,6 +127,7 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		SMTPUser:     cfg.SMTPUser,
 		SMTPPassword: cfg.SMTPPassword,
 		SMTPFrom:     cfg.SMTPFrom,
+		JWTSecret:    cfg.JWTSecret,
 		CookieDomain: cfg.CookieDomain,
 		CookieSecure: cfg.EffectiveCookieSecure(),
 	})
@@ -148,6 +149,9 @@ func run(ctx context.Context, cancel context.CancelFunc, cfg config.Config) int 
 		Port:           cfg.Port,
 		Logger:         logger,
 		AllowedOrigins: cfg.EffectiveCORSAllowedOrigins(),
+		TrustProxy:     cfg.TrustProxy,
+		ProxyHeader:    cfg.ProxyHeader,
+		TrustedProxies: cfg.EffectiveTrustedProxies(),
 		Modules: []httpserver.RouteRegistrar{
 			systemMod,
 			userMod,

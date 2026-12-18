@@ -13,7 +13,8 @@ import (
 )
 
 var (
-	ErrInvalidJWT = errors.New("invalid or expired jwt")
+	ErrInvalidJWT       = errors.New("invalid or expired jwt")
+	ErrJWTNotConfigured = errors.New("jwt secret is not configured")
 )
 
 type AccessClaims struct {
@@ -31,14 +32,11 @@ type JWTManager struct {
 }
 
 func NewJWTManager(secret string, ttl time.Duration) *JWTManager {
-	if secret == "" {
-		secret = "crochetee-dev-secret-change-me"
-	}
 	if ttl <= 0 {
 		ttl = 15 * time.Minute
 	}
 	return &JWTManager{
-		secret: []byte(secret),
+		secret: []byte(strings.TrimSpace(secret)),
 		ttl:    ttl,
 	}
 }
@@ -48,6 +46,9 @@ func (m *JWTManager) TTL() time.Duration {
 }
 
 func (m *JWTManager) IssueAccessToken(userID uuid.UUID, username string, emailVerified bool, now time.Time) (token string, jti string, expiresAt time.Time, err error) {
+	if len(m.secret) == 0 {
+		return "", "", time.Time{}, ErrJWTNotConfigured
+	}
 	jti = uuid.NewString()
 	expiresAt = now.UTC().Add(m.ttl)
 
@@ -84,6 +85,9 @@ func (m *JWTManager) IssueAccessToken(userID uuid.UUID, username string, emailVe
 }
 
 func (m *JWTManager) ParseAccessToken(token string, now time.Time) (*AccessClaims, error) {
+	if len(m.secret) == 0 {
+		return nil, ErrJWTNotConfigured
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, ErrInvalidJWT
@@ -96,6 +100,21 @@ func (m *JWTManager) ParseAccessToken(token string, now time.Time) (*AccessClaim
 
 	actualSig, err := base64.RawURLEncoding.DecodeString(parts[2])
 	if err != nil || !hmac.Equal(expectedSig, actualSig) {
+		return nil, ErrInvalidJWT
+	}
+
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, ErrInvalidJWT
+	}
+	var header struct {
+		Alg string `json:"alg"`
+		Typ string `json:"typ"`
+	}
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		return nil, ErrInvalidJWT
+	}
+	if header.Alg != "HS256" || header.Typ != "JWT" {
 		return nil, ErrInvalidJWT
 	}
 

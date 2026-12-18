@@ -24,6 +24,9 @@ type ServerConfig struct {
 	Logger         *slog.Logger
 	Modules        []RouteRegistrar
 	AllowedOrigins []string
+	TrustProxy     bool
+	ProxyHeader    string
+	TrustedProxies []string
 }
 
 type Server struct {
@@ -33,9 +36,22 @@ type Server struct {
 }
 
 func New(cfg ServerConfig) *Server {
+	proxyHeader := cfg.ProxyHeader
+	if cfg.TrustProxy && proxyHeader == "" {
+		proxyHeader = fiber.HeaderXForwardedFor
+	}
+
 	app := fiber.New(fiber.Config{
 		ReadTimeout:  60 * time.Second,
 		ErrorHandler: middleware.GlobalErrorHandler,
+		TrustProxy:   cfg.TrustProxy,
+		ProxyHeader:  proxyHeader,
+		TrustProxyConfig: fiber.TrustProxyConfig{
+			Loopback:  true,
+			Private:   true,
+			LinkLocal: true,
+			Proxies:   cfg.TrustedProxies,
+		},
 	})
 
 	allowedOrigins := cfg.AllowedOrigins
@@ -59,6 +75,7 @@ func New(cfg ServerConfig) *Server {
 	app.Use(middleware.OTel())
 	app.Use(middleware.RequestID())
 	app.Use(middleware.RequestLogger(cfg.Logger))
+	app.Use(middleware.OriginCSRFGuard(allowedOrigins))
 
 	for _, mod := range cfg.Modules {
 		mod.RegisterRoutes(app)

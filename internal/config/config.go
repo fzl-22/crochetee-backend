@@ -36,7 +36,10 @@ const (
 	DefaultOTELLogForwarding  = true
 	DefaultFrontendURL        = "http://localhost:5173"
 	DefaultSMTPPort           = 587
-	DefaultSMTPFrom           = "Crochetee <noreply@ahmadfaisal.dev>"
+	DefaultSMTPFrom    = "Crochetee <noreply@ahmadfaisal.dev>"
+	MinJWTSecretLen    = 32
+	DefaultTrustProxy  = true
+	DefaultProxyHeader = "X-Forwarded-For"
 	TemporalityDelta          = "delta"
 	TemporalityCumulative     = "cumulative"
 
@@ -92,6 +95,10 @@ type Config struct {
 	CORSAllowedOrigins       string        `mapstructure:"CORS_ALLOWED_ORIGINS"`
 	CookieDomain             string        `mapstructure:"COOKIE_DOMAIN"`
 	CookieSecure             string        `mapstructure:"COOKIE_SECURE"`
+	JWTSecret                string        `mapstructure:"JWT_SECRET"`
+	TrustProxy               bool          `mapstructure:"TRUST_PROXY"`
+	ProxyHeader              string        `mapstructure:"PROXY_HEADER"`
+	TrustedProxies           string        `mapstructure:"TRUSTED_PROXIES"`
 }
 
 func Load(args []string) (Config, error) {
@@ -127,6 +134,10 @@ func Load(args []string) (Config, error) {
 	v.SetDefault("CORS_ALLOWED_ORIGINS", "")
 	v.SetDefault("COOKIE_DOMAIN", "")
 	v.SetDefault("COOKIE_SECURE", "")
+	v.SetDefault("JWT_SECRET", "")
+	v.SetDefault("TRUST_PROXY", DefaultTrustProxy)
+	v.SetDefault("PROXY_HEADER", DefaultProxyHeader)
+	v.SetDefault("TRUSTED_PROXIES", "")
 
 	// Load optional .env file if present (environment variables and flags take precedence).
 	configFile := strings.TrimSpace(os.Getenv("CONFIG_FILE"))
@@ -174,6 +185,10 @@ func Load(args []string) (Config, error) {
 		"CORS_ALLOWED_ORIGINS",
 		"COOKIE_DOMAIN",
 		"COOKIE_SECURE",
+		"JWT_SECRET",
+		"TRUST_PROXY",
+		"PROXY_HEADER",
+		"TRUSTED_PROXIES",
 	}
 	for _, key := range envKeys {
 		if err := v.BindEnv(key); err != nil {
@@ -326,6 +341,21 @@ func (c *Config) Sanitize() {
 	c.CORSAllowedOrigins = strings.TrimSpace(c.CORSAllowedOrigins)
 	c.CookieDomain = strings.TrimSpace(c.CookieDomain)
 	c.CookieSecure = strings.ToLower(strings.TrimSpace(c.CookieSecure))
+	c.JWTSecret = strings.TrimSpace(c.JWTSecret)
+	c.ProxyHeader = strings.TrimSpace(c.ProxyHeader)
+	c.TrustedProxies = strings.TrimSpace(c.TrustedProxies)
+}
+
+// EffectiveTrustedProxies returns configured trusted proxy IPs/CIDRs.
+func (c Config) EffectiveTrustedProxies() []string {
+	var proxies []string
+	for raw := range strings.SplitSeq(c.TrustedProxies, ",") {
+		p := strings.TrimSpace(raw)
+		if p != "" && !slices.Contains(proxies, p) {
+			proxies = append(proxies, p)
+		}
+	}
+	return proxies
 }
 
 // EffectiveCORSAllowedOrigins returns explicit origins required when AllowCredentials is enabled.
@@ -461,6 +491,26 @@ func (c Config) Validate() error {
 
 	if c.CookieSecure != "" && c.CookieSecure != "true" && c.CookieSecure != "false" {
 		errs = append(errs, fmt.Errorf("COOKIE_SECURE must be \"true\", \"false\", or empty, got %q", c.CookieSecure))
+	}
+
+	if containsControlChar(c.JWTSecret) {
+		errs = append(errs, errors.New("JWT_SECRET must not contain control characters"))
+	} else if c.JWTSecret == "" {
+		errs = append(errs, errors.New("JWT_SECRET must not be empty"))
+	} else if len(c.JWTSecret) < MinJWTSecretLen {
+		errs = append(errs, fmt.Errorf("JWT_SECRET must be at least %d characters", MinJWTSecretLen))
+	}
+
+	if containsControlChar(c.ProxyHeader) {
+		errs = append(errs, errors.New("PROXY_HEADER must not contain control characters"))
+	}
+
+	for _, p := range c.EffectiveTrustedProxies() {
+		if net.ParseIP(p) == nil {
+			if _, _, err := net.ParseCIDR(p); err != nil {
+				errs = append(errs, fmt.Errorf("TRUSTED_PROXIES entry %q must be a valid IP or CIDR", p))
+			}
+		}
 	}
 
 	if c.Hostname == "" || containsControlChar(c.Hostname) {

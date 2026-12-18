@@ -275,7 +275,7 @@ func TestAccountLifecycle(t *testing.T) {
 	ctx := context.Background()
 	repo := newStubUserRepo()
 	mailer := &stubEmailSender{}
-	uc := NewAccountUsecase(repo, repo, mailer, stubHasher{}, nil)
+	uc := NewAccountUsecaseWithJWTSecret(repo, repo, mailer, stubHasher{}, nil, "test-jwt-secret-at-least-32-characters", repo)
 
 	// 0. Register fails if EULA is not accepted or outdated
 	if _, err := uc.Register(ctx, RegisterInput{
@@ -337,11 +337,21 @@ func TestAccountLifecycle(t *testing.T) {
 	if err := uc.ForgotPassword(ctx, "mochi@yarn.shop"); err != nil {
 		t.Fatalf("forgot password failed: %v", err)
 	}
+	pairBeforeReset, err := uc.IssueTokenPair(ctx, verifiedUser)
+	if err != nil {
+		t.Fatalf("IssueTokenPair before reset failed: %v", err)
+	}
+
 	if mailer.lastResetToken == "" {
 		t.Fatal("expected reset token to be sent")
 	}
 	if err := uc.ResetPassword(ctx, mailer.lastResetToken, "newpassword123"); err != nil {
 		t.Fatalf("reset password failed: %v", err)
+	}
+
+	// All existing refresh tokens are revoked on password reset
+	if _, err := uc.RefreshSession(ctx, pairBeforeReset.RefreshToken); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected existing refresh token to be revoked after ResetPassword, got %v", err)
 	}
 
 	// Old password fails, new password succeeds
@@ -357,7 +367,7 @@ func TestRefreshTokenRotationAndJTIRevocation(t *testing.T) {
 	ctx := context.Background()
 	repo := newStubUserRepo()
 	mailer := &stubEmailSender{}
-	uc := NewAccountUsecase(repo, repo, mailer, stubHasher{}, nil, repo)
+	uc := NewAccountUsecaseWithJWTSecret(repo, repo, mailer, stubHasher{}, nil, "test-jwt-secret-at-least-32-characters", repo)
 
 	user, err := uc.Register(ctx, RegisterInput{
 		Username:     "teddy",
@@ -428,7 +438,7 @@ func TestEULAVersioningAndCompareDiff(t *testing.T) {
 		IsActive: true,
 	}
 
-	uc := NewAccountUsecase(repo, repo, &stubEmailSender{}, stubHasher{}, nil, repo)
+	uc := NewAccountUsecaseWithJWTSecret(repo, repo, &stubEmailSender{}, stubHasher{}, nil, "test-jwt-secret-at-least-32-characters", repo)
 	active, err := uc.GetActiveEULA(ctx)
 	if err != nil || active.Version != "1.1.0" {
 		t.Fatalf("expected active EULA 1.1.0, got %+v (err=%v)", active, err)
@@ -456,7 +466,7 @@ func TestEULAVersioningAndCompareDiff(t *testing.T) {
 func TestChangePassword(t *testing.T) {
 	ctx := context.Background()
 	repo := newStubUserRepo()
-	uc := NewAccountUsecase(repo, repo, &stubEmailSender{}, stubHasher{}, nil, repo)
+	uc := NewAccountUsecaseWithJWTSecret(repo, repo, &stubEmailSender{}, stubHasher{}, nil, "test-jwt-secret-at-least-32-characters", repo)
 
 	user, err := uc.Register(ctx, RegisterInput{
 		Username:     "stitcher",
@@ -479,8 +489,17 @@ func TestChangePassword(t *testing.T) {
 		t.Fatal("expected error when new password matches current password")
 	}
 
+	pairBeforeChange, err := uc.IssueTokenPair(ctx, user)
+	if err != nil {
+		t.Fatalf("IssueTokenPair before password change failed: %v", err)
+	}
+
 	if err := uc.ChangePassword(ctx, user.ID, "initialPass1", "updatedPass2"); err != nil {
 		t.Fatalf("ChangePassword failed: %v", err)
+	}
+
+	if _, err := uc.RefreshSession(ctx, pairBeforeChange.RefreshToken); !errors.Is(err, domain.ErrUnauthorized) {
+		t.Fatalf("expected existing refresh token to be revoked after ChangePassword, got %v", err)
 	}
 
 	if _, err := uc.Authenticate(ctx, "stitcher", "initialPass1"); !errors.Is(err, domain.ErrUnauthorized) {
